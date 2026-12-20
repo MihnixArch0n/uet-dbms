@@ -1,0 +1,32 @@
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{Lời cảm ơn}
+\chapter*{Lời cảm ơn}
+\markboth{Lời cảm ơn}{Lời cảm ơn}
+
+Nhóm chúng em xin gửi lời cảm ơn chân thành đến \textbf{TS. Nguyễn Thị Cẩm Vân}, giảng viên học phần Hệ quản trị cơ sở dữ liệu, đã tận tình giảng dạy và hướng dẫn nhóm trong suốt quá trình học tập và thực hiện bài tập lớn. Những kiến thức và góp ý của cô là nền tảng giúp nhóm định hướng đề tài, thiết kế thực nghiệm và hoàn thiện báo cáo này.
+
+Do thời gian và kinh nghiệm còn hạn chế, báo cáo khó tránh khỏi những thiếu sót. Nhóm rất mong nhận được ý kiến đóng góp của cô để bài làm được hoàn thiện hơn.
+
+\vspace{0.6cm}
+
+\begin{flushright}
+\textit{Hà Nội, tháng 12 năm 2026} \\
+\textbf{Nhóm 02} \hspace{1.2cm}
+\end{flushright}
+
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{Tóm tắt}
+\chapter*{Tóm tắt}
+\markboth{Tóm tắt}{Tóm tắt}
+
+Thuộc tính bền vững (\textit{Durability}) trong ACID yêu cầu một giao dịch đã được xác nhận COMMIT không bị mất, kể cả khi hệ thống sập ngay sau đó. Để đạt được điều này, hệ quản trị cơ sở dữ liệu phải chờ nhật ký được đẩy xuống đĩa (\texttt{fsync}) trước khi trả lời, một thao tác chậm hơn nhiều so với xử lý trong bộ nhớ. Cả \textbf{PostgreSQL 16} và \textbf{MySQL 8.4 (InnoDB)} đều cho phép nới lỏng việc chờ này bằng tham số cấu hình, nhưng tài liệu chính thức không cho biết nhanh hơn bao nhiêu và đổi lại mất bao nhiêu dữ liệu.
+
+Về lý thuyết, báo cáo làm rõ ba nhóm cơ chế của hai hệ: ghi nhật ký trước (\textit{Write-Ahead Logging}, \textit{redo log}) cùng chính sách đẩy nhật ký khi COMMIT và \textit{group commit}; bảo vệ trang khỏi bị ghi rách (\textit{Full-Page Writes} và \textit{Doublewrite Buffer}); checkpoint và phục hồi sau sự cố. Về thực nghiệm, hai hệ được triển khai trong container Docker có cấu hình nền tương đương, trên cùng một máy đo và cùng tập dữ liệu TPC-B 5 triệu tài khoản, kèm máy ảo KVM để gây sự cố mức hệ điều hành. Ba thí nghiệm trả lời ba câu hỏi nghiên cứu về chi phí chờ \texttt{fsync} (RQ1), chi phí chống rách trang (RQ2) và mức mất dữ liệu, tính đúng và thời gian phục hồi khi sự cố thật xảy ra (RQ3).
+
+Kết quả cho thấy ở cấu hình bền vững, thông lượng thấp hơn cấu hình nới lỏng từ 3,7 đến 18,2 lần với PostgreSQL và từ 2,8 đến 11,7 lần với InnoDB; với 1 client, thông lượng bị chặn đúng bằng tốc độ \texttt{fsync} của ổ đĩa, còn \textit{group commit} giảm số \texttt{fsync} mỗi giao dịch xuống dưới 0,1 ở 32 client. PostgreSQL trả chi phí chống rách trang bằng WAL tăng 5,7 lần trong cửa sổ đo 300 giây (82\% là ảnh trang, dồn ngay sau checkpoint), còn InnoDB trả bằng lượng ghi đĩa tăng 1,8 lần trong khi redo log không đổi. Qua 42 lần gây sự cố ở hai mức (kill tiến trình và ngắt nguồn máy ảo), cấu hình bền vững không mất giao dịch nào; InnoDB \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit = 2} an toàn khi kill tiến trình nhưng mất tới 2.674 giao dịch (RPO 552 ms) khi hệ điều hành sập. Mọi cấu hình đều giữ đúng bất biến dữ liệu, RPO luôn dưới một chu kỳ flush và thời gian phục hồi từ 7 đến 19 giây.
+
+\vspace{0.3cm}
+
+\textbf{\textit{Từ khóa:}} \textit{Durability, Crash Recovery, Write-Ahead Logging, PostgreSQL, MySQL InnoDB, Đánh giá hiệu năng.}

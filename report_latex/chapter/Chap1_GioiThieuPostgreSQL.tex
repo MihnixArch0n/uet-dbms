@@ -1,0 +1,108 @@
+\clearpage
+\chapter{Giới thiệu và triển khai PostgreSQL}
+
+Do MySQL đã được giới thiệu và thực hành trong nội dung học phần, chương này tập trung trình bày kiến trúc tổng quan, quy trình triển khai và kiểm chứng vận hành của PostgreSQL 16, hệ quản trị cơ sở dữ liệu nhóm tự tìm hiểu, làm nền tảng cho phần so sánh cơ chế ghi nhật ký và phục hồi giữa hai hệ ở các chương tiếp theo.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Tổng quan về PostgreSQL}
+
+PostgreSQL bắt nguồn từ dự án POSTGRES tại Đại học California, Berkeley (1986) do Michael Stonebraker dẫn dắt. Năm 1996 dự án được đổi tên thành PostgreSQL và trở thành phần mềm mã nguồn mở [3]. Hiện nay PostgreSQL là một trong những hệ quản trị cơ sở dữ liệu quan hệ (RDBMS) mạnh mẽ nhất, tuân thủ phần lớn chuẩn SQL và nhiều tính năng hướng đối tượng.
+
+Điểm khác biệt nổi bật so với MySQL là mô hình \textbf{object-relational}: PostgreSQL cho phép người dùng định nghĩa kiểu dữ liệu mới, toán tử, hàm và chỉ mục tùy biến. MySQL (đặc biệt với engine InnoDB) tập trung vào hiệu năng web và dễ triển khai, trong khi PostgreSQL hướng tới tính đúng đắn, khả năng mở rộng và tuân thủ chuẩn. Oracle và SQL Server là các hệ thương mại có nhiều tính năng enterprise tương tự, nhưng PostgreSQL cung cấp hầu hết các khả năng đó dưới giấy phép mở (PostgreSQL License -- tương tự BSD) [3].
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Kiến trúc tiến trình, bộ nhớ và lưu trữ}
+
+PostgreSQL sử dụng mô hình \textbf{process-per-connection}. Tiến trình chính (postmaster / postgres) lắng nghe kết nối; mỗi client mới được fork thành một backend process riêng. Cách tiếp cận này đơn giản, cô lập lỗi tốt, nhưng tiêu tốn nhiều bộ nhớ hơn mô hình thread của MySQL.
+
+Các tiến trình nền quan trọng:
+
+\begin{itemize}
+  \item \textbf{checkpointer}: định kỳ ghi các trang bẩn từ shared buffers xuống đĩa và tạo checkpoint.
+  \item \textbf{background writer}: ghi dần các trang bẩn để giảm áp lực lên checkpointer.
+  \item \textbf{WAL writer}: đẩy các bản ghi WAL từ bộ nhớ ra đĩa theo chu kỳ \texttt{wal\_\allowbreak{}writer\_\allowbreak{}delay}.
+  \item \textbf{autovacuum launcher} và worker: dọn dẹp phiên bản cũ của hàng (MVCC) [3].
+\end{itemize}
+Bộ nhớ chia thành hai vùng chính:
+
+\begin{itemize}
+  \item \textbf{Shared memory}: shared buffers (cache trang dữ liệu), WAL buffers, lock table\ldots{}
+  \item \textbf{Backend-private memory}: \texttt{work\_\allowbreak{}mem}, \texttt{maintenance\_\allowbreak{}work\_\allowbreak{}mem}, vùng sắp xếp và hash tạm.
+\end{itemize}
+Lưu trữ vật lý nằm dưới thư mục \texttt{\$PGDATA}:
+
+\begin{itemize}
+  \item \texttt{base/\allowbreak{}} -- dữ liệu từng database (mỗi bảng/chỉ mục là một hoặc nhiều file heap).
+  \item \texttt{pg\_\allowbreak{}wal/\allowbreak{}} -- các file WAL kích thước cố định 16 MB.
+  \item \texttt{global/\allowbreak{}} -- catalog toàn cục và file điều khiển \texttt{pg\_\allowbreak{}control}.
+  \item Trang dữ liệu mặc định 8 KB. Dữ liệu lớn được tách sang TOAST.
+\end{itemize}
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.82\linewidth]{H2_kien_truc_pg.png}
+\caption{Sơ đồ kiến trúc tiến trình và bộ nhớ PostgreSQL: postmaster, backend, bộ nhớ chung, tiến trình nền và các thư mục dữ liệu.}
+\end{figure}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Tính năng chính}
+
+PostgreSQL hỗ trợ nhiều kiểu dữ liệu nâng cao: JSONB (lưu trữ nhị phân có chỉ mục), mảng, range type, hstore, geometric\ldots{} Hệ thống chỉ mục phong phú: B-tree (mặc định), GIN (cho mảng và JSONB), GiST (dữ liệu hình học và full-text), BRIN (bảng rất lớn, dữ liệu có thứ tự).
+
+Cơ chế MVCC (Multi-Version Concurrency Control) cho phép đọc không bị chặn bởi ghi. Khi cập nhật, PostgreSQL không ghi đè hàng cũ mà tạo phiên bản mới ngay trong bảng; mỗi phiên bản mang mã giao dịch tạo ra và xóa nó (\texttt{xmin}, \texttt{xmax}), và trạng thái commit của từng giao dịch được lưu trong \texttt{pg\_\allowbreak{}xact}. Các phiên bản cũ không còn giao dịch nào nhìn thấy được dọn bởi VACUUM (thường do autovacuum chạy nền). Hệ quả quan trọng với đề tài: sau sự cố, phiên bản do giao dịch chưa commit tạo ra chỉ đơn giản là không nhìn thấy được, nên PostgreSQL không cần pha undo khi phục hồi, khác với InnoDB phải rollback giao dịch dở bằng undo log (mục~\ref{sec-checkpoint}). Mức cô lập hỗ trợ đầy đủ từ Read Committed đến Serializable (bằng SSI). Người dùng có thể viết hàm bằng PL/pgSQL, Python, Perl\ldots{}, tạo trigger, view, materialised view và mở rộng hệ thống bằng extension (PostGIS, pg\_stat\_statements, timescaledb\ldots{}).
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Mô hình triển khai thực nghiệm}
+
+Thay vì cài trực tiếp lên máy, PostgreSQL 16 được triển khai trong container Docker \texttt{bench-{}pg} (image \texttt{postgres:16}, cổng 5432), cùng file Docker Compose với container \texttt{bench-{}mysql} của MySQL 8.4 để bảo đảm tính tái lập. Mỗi lần đo chỉ bật một container; mỗi container được giới hạn 4 CPU và 6 GB RAM, bộ đệm dữ liệu 2 GB đủ chứa toàn bộ dữ liệu, và cả hai hệ dùng chung một cấu hình nền bền vững. Cụm dữ liệu được khởi tạo bằng \texttt{initdb} với tùy chọn \texttt{-{}-{}data-{}checksums} để phát hiện trang hỏng; các tham số độ bền chính (\texttt{synchronous\_\allowbreak{}commit}, \texttt{full\_\allowbreak{}page\_\allowbreak{}writes}, \texttt{wal\_\allowbreak{}level}, \texttt{shared\_\allowbreak{}buffers}, \texttt{max\_\allowbreak{}wal\_\allowbreak{}size}, \texttt{checkpoint\_\allowbreak{}timeout}) được đặt trong tệp \texttt{postgresql.conf} riêng gắn vào container. Công cụ sinh tải chạy trên máy thật, ngoài container; với sự cố mức hệ điều hành, cùng cấu hình Docker được dựng trong một máy ảo KVM. Chi tiết môi trường, cấu hình nền và lý do của từng lựa chọn được trình bày ở Chương 3 (Chương~\ref{sec-pp}).
+
+Thông số chi tiết của container, tệp cấu hình và quy trình chạy được trình bày tại Phụ lục~\ref{appx-a}.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Demo các chức năng cơ bản}
+
+Các thao tác cơ bản được demo trên PostgreSQL 16.16 (dữ liệu \texttt{pgbench} scale 50); lệnh nằm trong \texttt{demo/\allowbreak{}part1\_\allowbreak{}demo.sql}. Bảng~\ref{tab-demo} tóm tắt lệnh và kết quả của từng thao tác.
+
+\begin{table}[!htb]
+\centering
+\caption{Các thao tác cơ bản đã demo trên PostgreSQL (lệnh trong \texttt{demo/\allowbreak{}part1\_\allowbreak{}demo.sql}).}\label{tab-demo}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{3.05cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Thao tác} & \textbf{Lệnh và kết quả} \\
+\midrule
+Tạo bảng, nạp và truy vấn & Nạp 100.000 dòng vào \texttt{demo\_\allowbreak{}customer} bằng \texttt{COPY ... FROM PROGRAM}; truy vấn gom nhóm trả về 1 nhóm (Ha Noi) gồm 100.000 khách hàng, số dư trung bình 4.995 \\
+Kế hoạch thực thi & \texttt{EXPLAIN ANALYZE}: tìm theo khóa chính dùng Index Scan, 1,236 ms; lọc \texttt{abalance > 1000} dùng Parallel Seq Scan, 7.956,85 ms (chậm hơn khoảng 6.400 lần) \\
+Phân quyền & Tạo role \texttt{teller}, cấp \texttt{SELECT,\allowbreak{} UPDATE} trên \texttt{pgbench\_\allowbreak{}accounts}; \texttt{\textbackslash{}dp} hiển thị \texttt{teller=rw/\allowbreak{}postgres} \\
+Sao lưu, khôi phục & \texttt{pg\_\allowbreak{}dump -{}Fc} hai bảng, \texttt{pg\_\allowbreak{}restore} vào database \texttt{restore\_\allowbreak{}demo}: đủ 2 bảng, \texttt{pgbench\_\allowbreak{}tellers} có 500 dòng \\
+Đo tải nhanh & \texttt{pgbench} 4 client, 30 giây: 23.367 giao dịch, 0 lỗi, độ trễ trung bình 5,135 ms, 778,88 TPS \\
+Công cụ đồ họa & DBeaver kết nối cổng 5432, hiển thị cây đối tượng và sơ đồ 5 bảng \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Ba mục con dưới đây trình bày kết quả các truy vấn kiểm tra liên quan trực tiếp đến độ bền.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Phiên bản, tham số độ bền và tiến trình nền}
+
+Máy chủ là PostgreSQL 16.16 (bản Debian, 64-bit). Các tham số then chốt đúng như thiết kế: \texttt{wal\_\allowbreak{}level = replica}, \texttt{synchronous\_\allowbreak{}commit = on}, \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = on}, \texttt{shared\_\allowbreak{}buffers = 2GB} và \texttt{data\_\allowbreak{}checksums = on}. Việc bật \texttt{data\_\allowbreak{}checksums} giúp phát hiện trang hỏng khi đọc, bổ sung cho cơ chế Full-Page Writes.
+
+Bảng \texttt{pg\_\allowbreak{}stat\_\allowbreak{}activity} liệt kê các tiến trình nền đã mô tả ở mục kiến trúc: \texttt{checkpointer}, \texttt{background writer}, \texttt{walwriter}, \texttt{autovacuum launcher}, \texttt{logical replication launcher}, cùng một \texttt{client backend} là phiên psql đang chạy truy vấn. Các tiến trình nền có PID liền nhau (27 đến 32), cho thấy chúng cùng được postmaster khởi tạo khi máy chủ khởi động. Ba tiến trình \texttt{checkpointer}, \texttt{background writer} và \texttt{walwriter} liên quan trực tiếp đến durability và sẽ xuất hiện lại ở Chương 2.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{LSN và file WAL}
+
+Trước khi COMMIT, vị trí ghi WAL là \texttt{F/\allowbreak{}2D950208}. Sau một giao dịch \texttt{UPDATE} rồi \texttt{COMMIT}, vị trí này tăng lên \texttt{F/\allowbreak{}2D950310}, tức tăng 0x108 = 264 byte. Đây là lượng WAL do giao dịch nhỏ này sinh ra (bản ghi cập nhật và bản ghi commit). Vị trí hiện tại nằm trong file \texttt{000000010000000F0000002D}, trong đó \texttt{00000001} là timeline, \texttt{0000000F} và \texttt{0000002D} xác định đoạn 16 MB. Minh họa này nối trực tiếp sang Chương 2: COMMIT chỉ an toàn khi WAL đến vị trí này đã được flush xuống đĩa.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Thống kê WAL và checkpoint}
+
+Hai view \texttt{pg\_\allowbreak{}stat\_\allowbreak{}wal} và \texttt{pg\_\allowbreak{}stat\_\allowbreak{}bgwriter} (tích lũy từ lần reset thống kê gần nhất) cho thấy hoạt động ghi của máy chủ. Về WAL: 2.666.921 bản ghi, 178.903.725 byte, 172 bản ghi ảnh trang đầy đủ (\texttt{wal\_\allowbreak{}fpi}), \texttt{wal\_\allowbreak{}buffers\_\allowbreak{}full = 0} (WAL buffers chưa bị đầy). Số lần \texttt{wal\_\allowbreak{}write} (116.912) và \texttt{wal\_\allowbreak{}sync} (116.909) gần bằng nhau, nghĩa là hầu như mỗi lần ghi WAL đều đi kèm một lần đồng bộ xuống đĩa. Về checkpoint: 23 lần theo chu kỳ (\texttt{checkpoints\_\allowbreak{}timed}) và 92 lần theo yêu cầu (\texttt{checkpoints\_\allowbreak{}req}). Số lần theo yêu cầu cao chủ yếu vì script chạy lệnh \texttt{CHECKPOINT} thủ công trước mỗi lần đo của thí nghiệm A và B, cộng với các lần chạy thử; con số này không cho biết có bao nhiêu checkpoint do lượng WAL đạt \texttt{max\_\allowbreak{}wal\_\allowbreak{}size}.

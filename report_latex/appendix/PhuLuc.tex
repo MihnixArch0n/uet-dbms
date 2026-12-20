@@ -1,0 +1,149 @@
+\clearpage
+\chapter{Chi tiết cấu hình hạ tầng, quy trình chạy và nguồn chỉ số}\label{appx-a}
+
+Phụ lục này tập hợp các chi tiết kỹ thuật triển khai đã được lược khỏi phần thân báo cáo, nhằm phục vụ việc chạy lại thực nghiệm. Toàn bộ tệp được nhắc tới nằm trong kho mã nguồn của nhóm [12].
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Thông số container Docker và môi trường thực thi}
+
+Bảng~\ref{tab-container} liệt kê phiên bản, giới hạn tài nguyên và công cụ của môi trường thực thi.
+
+\begin{table}[!htb]
+\centering
+\caption{Thông số container Docker và môi trường thực thi.}\label{tab-container}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{3.95cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Hạng mục} & \textbf{Cấu hình áp dụng} \\
+\midrule
+Phiên bản DBMS & PostgreSQL 16.16 (image \texttt{postgres:16}); MySQL 8.4.13 LTS (image \texttt{mysql:8.4}). \\
+Container \texttt{bench-{}pg} & \texttt{cpus: 4}, \texttt{mem\_\allowbreak{}limit: 6g}, \texttt{shm\_\allowbreak{}size: 1g}; cổng 5432; khởi tạo với \texttt{-{}-{}data-{}checksums}; tệp cấu hình \texttt{docker/\allowbreak{}pg/\allowbreak{}postgresql.conf} gắn chỉ đọc. \\
+Container \texttt{bench-{}mysql} & \texttt{cpus: 4}, \texttt{mem\_\allowbreak{}limit: 6g}; cổng 3306; tệp cấu hình \texttt{docker/\allowbreak{}mysql/\allowbreak{}bench.cnf} gắn chỉ đọc. \\
+Chính sách khởi động lại & \texttt{restart: "no"} trên máy đo (thí nghiệm A, B, C mức tiến trình); \texttt{restart: "always"} trong máy ảo để DBMS tự chạy lại sau khi máy ảo bật lên (thí nghiệm C mức hệ điều hành). \\
+Máy ảo (thí nghiệm C mức 2) & KVM/QEMU qua libvirt, tên \texttt{dbvm}: 4 vCPU, 8 GB RAM, đĩa qcow2 40 GB trên cùng ổ SSD, Ubuntu Server 24.04; cùng image và cấu hình Docker như máy đo. \\
+Công cụ sinh tải & sysbench 1.0.20 với kịch bản \texttt{workload/\allowbreak{}tpcb.lua} (thí nghiệm A, B); \texttt{workload/\allowbreak{}crash\_\allowbreak{}client.py} (Python, psycopg 3 / PyMySQL, 8 luồng) cho thí nghiệm C. \\
+Công cụ thu thập & \texttt{iostat -{}dxm 10} (lượng ghi đĩa), \texttt{pg\_\allowbreak{}waldump -{}-{}stats=record} (thành phần WAL), các view thống kê của DBMS (Bảng~\ref{tab-metric-src}). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Tham số cấu hình cố định của hai hệ}
+
+Cấu hình nền (bền vững) của hai hệ đã liệt kê ở Bảng~\ref{tab-cfg}. Ngoài các tham số đó, các tệp cấu hình còn đặt: PostgreSQL \texttt{wal\_\allowbreak{}level = replica}, \texttt{wal\_\allowbreak{}buffers = 16MB}, \texttt{min\_\allowbreak{}wal\_\allowbreak{}size = 1GB}, \texttt{checkpoint\_\allowbreak{}completion\_\allowbreak{}target = 0.9}, \texttt{wal\_\allowbreak{}keep\_\allowbreak{}size = 8GB}, \texttt{track\_\allowbreak{}io\_\allowbreak{}timing = on}, \texttt{track\_\allowbreak{}wal\_\allowbreak{}io\_\allowbreak{}timing = on}; MySQL \texttt{innodb\_\allowbreak{}buffer\_\allowbreak{}pool\_\allowbreak{}instances = 8}; và \texttt{max\_\allowbreak{}connections = 200} cho cả hai hệ.
+
+Mỗi thí nghiệm chỉ thay đổi các tham số sau, mọi tham số khác giữ nguyên: thí nghiệm A đổi \texttt{synchronous\_\allowbreak{}commit} (on/off) và \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit} (1/2/0); thí nghiệm B đổi \texttt{full\_\allowbreak{}page\_\allowbreak{}writes} (on/off) và \texttt{innodb\_\allowbreak{}doublewrite} (ON/OFF); thí nghiệm C dùng năm cấu hình flush của thí nghiệm A với bảo vệ trang luôn bật.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Quy trình chạy các thí nghiệm}
+
+\begin{itemize}
+  \item \textbf{Thí nghiệm A} (\texttt{scripts/\allowbreak{}run\_\allowbreak{}expA.sh pg|\allowbreak{}mysql}): với mỗi cấu hình và mỗi mức client (1, 8, 32), lặp 3 lần: đặt tham số, khởi động lại container, đưa dữ liệu về trạng thái ban đầu (mỗi loạt), chạy \texttt{CHECKPOINT} và reset thống kê WAL (PostgreSQL), làm nóng 60 giây, chụp thống kê ``trước'', chạy \texttt{sysbench} 300 giây kèm \texttt{iostat}, chụp thống kê ``sau'', kiểm tra bất biến.
+  \item \textbf{Thí nghiệm B} (\texttt{scripts/\allowbreak{}run\_\allowbreak{}expB.sh pg|\allowbreak{}mysql}): như thí nghiệm A ở 8 client, nhưng đưa dữ liệu về ban đầu trước \textbf{mỗi} lần chạy, ghi thêm \texttt{pg\_\allowbreak{}waldump -{}-{}stats=record} giữa hai mốc LSN (PostgreSQL) và bộ đếm doublewrite (InnoDB). Script luôn trả \texttt{innodb\_\allowbreak{}doublewrite} về \texttt{ON} khi kết thúc.
+  \item \textbf{Thí nghiệm C} (\texttt{scripts/\allowbreak{}run\_\allowbreak{}expC.sh <pg|\allowbreak{}mysql> <process|\allowbreak{}os> <tham số> <lần>}): đặt tham số, khởi động lại DBMS, đưa dữ liệu về ban đầu; chạy \texttt{crash\_\allowbreak{}client.py} 8 luồng trong 60--120 giây ngẫu nhiên; gây sự cố bằng \texttt{docker kill -{}s KILL} (mức tiến trình) hoặc \texttt{virsh destroy dbvm} (mức hệ điều hành); khởi động lại, thử kết nối mỗi 0,2 giây; lưu log phục hồi; chạy \texttt{scripts/\allowbreak{}reconcile.py} để đối soát và \texttt{scripts/\allowbreak{}invariant.sql}, \texttt{amcheck} / \texttt{CHECK TABLE} để kiểm tra tính đúng.
+  \item \textbf{Tổng hợp:} \texttt{analysis/\allowbreak{}parse\_\allowbreak{}results.py} gom kết quả thô thành \texttt{results/\allowbreak{}A\_\allowbreak{}summary.csv}, \texttt{results/\allowbreak{}B\_\allowbreak{}summary.csv}, \texttt{results/\allowbreak{}C\_\allowbreak{}summary.csv}; \texttt{analysis/\allowbreak{}plots.py} vẽ các hình ở Chương 4.
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Ánh xạ chỉ số trong báo cáo sang nguồn dữ liệu}
+
+Để người đọc có thể kiểm tra lại từng con số, Bảng~\ref{tab-metric-src} cho biết mỗi chỉ số trong báo cáo được lấy từ lệnh và trường dữ liệu nào.
+
+\begin{table}[!htb]
+\centering
+\caption{Ánh xạ chỉ số trong báo cáo sang nguồn lệnh và trường dữ liệu.}\label{tab-metric-src}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{3.35cm} L{4.15cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Chỉ số} & \textbf{Nguồn} & \textbf{Trường dữ liệu / cách tính} \\
+\midrule
+TPS, độ trễ p50/p95/p99 & Đầu ra \texttt{sysbench} (A, B) & Trung bình 3 lần lặp; CV = độ lệch chuẩn / trung bình. \\
+Số \texttt{fsync} mỗi giao dịch & \texttt{pg\_\allowbreak{}stat\_\allowbreak{}wal}; \texttt{SHOW GLOBAL STATUS} & PostgreSQL: $\Delta$\texttt{wal\_\allowbreak{}sync} / $\Delta$\texttt{xact\_\allowbreak{}commit}; InnoDB: $\Delta$\texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}fsyncs} / $\Delta$\texttt{Com\_\allowbreak{}commit}. \\
+Byte nhật ký mỗi giao dịch & \texttt{pg\_\allowbreak{}stat\_\allowbreak{}wal}; \texttt{SHOW GLOBAL STATUS} & PostgreSQL: $\Delta$\texttt{wal\_\allowbreak{}bytes}; InnoDB: $\Delta$\texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}written}; chia cho số giao dịch. \\
+Byte bảo vệ trang mỗi giao dịch & \texttt{pg\_\allowbreak{}waldump -{}-{}stats=record}; \texttt{SHOW GLOBAL STATUS} & PostgreSQL: tổng byte FPI giữa hai mốc LSN; InnoDB: $\Delta$\texttt{Innodb\_\allowbreak{}dblwr\_\allowbreak{}pages\_\allowbreak{}written} $\times$ 16 KB. \\
+Byte ghi đĩa mỗi giao dịch & \texttt{iostat -{}dxm 10} & Tổng MB ghi của thiết bị trong pha đo chia cho số giao dịch. \\
+Giao dịch mất, RPO & \texttt{scripts/\allowbreak{}reconcile.py} & Mất = đã xác nhận $-$ còn trong DB; RPO = thời điểm xác nhận cuối $-$ thời điểm xác nhận của giao dịch mất sớm nhất. \\
+RTO theo log & \texttt{scripts/\allowbreak{}parse\_\allowbreak{}recovery\_\allowbreak{}log.py} & Từ dòng khởi động đầu tiên tới dòng ``sẵn sàng nhận kết nối'' trong log của DBMS. \\
+Tính đúng & \texttt{scripts/\allowbreak{}invariant.sql}, \texttt{amcheck}, \texttt{CHECK TABLE} & Bất biến $A = T = B = H$; không có giao dịch lạ; không có lỗi checksum hay chỉ mục. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\clearpage
+\chapter{Lược đồ dữ liệu, mã giao dịch và mã kiểm chứng}\label{appx-b}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Lược đồ dữ liệu TPC-B}
+
+Dữ liệu sinh bằng \texttt{pgbench -{}i -{}s 50} trên PostgreSQL, xuất CSV và nạp nguyên vẹn sang MySQL. Bảng lịch sử được thêm cột \texttt{txn\_\allowbreak{}id} để đối soát ở thí nghiệm C.
+
+\begin{table}[!htb]
+\centering
+\caption{Lược đồ dữ liệu TPC-B ở scale 50.}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{3.35cm} L{2.15cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Bảng} & \textbf{Số dòng} & \textbf{Cột chính} \\
+\midrule
+\texttt{pgbench\_\allowbreak{}branches} & 50 & \texttt{bid} (khóa chính), \texttt{bbalance} \\
+\texttt{pgbench\_\allowbreak{}tellers} & 500 & \texttt{tid} (khóa chính), \texttt{bid}, \texttt{tbalance} \\
+\texttt{pgbench\_\allowbreak{}accounts} & 5.000.000 & \texttt{aid} (khóa chính), \texttt{bid}, \texttt{abalance} \\
+\texttt{pgbench\_\allowbreak{}history} & tăng theo số giao dịch & \texttt{tid}, \texttt{bid}, \texttt{aid}, \texttt{delta}, \texttt{mtime}, \texttt{txn\_\allowbreak{}id} (thí nghiệm C) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Mã giao dịch và kiểm tra bất biến}
+
+\Needspace{11\baselineskip}
+\begin{lstlisting}[language=SQL,caption={Một giao dịch TPC-B do \texttt{workload/\allowbreak{}tpcb.lua} sinh ra (giống nhau trên hai hệ).}]
+BEGIN;
+UPDATE pgbench_accounts SET abalance = abalance + :delta WHERE aid = :aid;
+SELECT abalance FROM pgbench_accounts WHERE aid = :aid;
+UPDATE pgbench_tellers  SET tbalance = tbalance + :delta WHERE tid = :tid;
+UPDATE pgbench_branches SET bbalance = bbalance + :delta WHERE bid = :bid;
+INSERT INTO pgbench_history (tid, bid, aid, delta, mtime)
+       VALUES (:tid, :bid, :aid, :delta, CURRENT_TIMESTAMP);
+COMMIT;
+-- aid in [1, 5000000], bid in [1, 50], tid in [1, 500], delta in [-5000, 5000]
+\end{lstlisting}
+
+\Needspace{8\baselineskip}
+\begin{lstlisting}[language=SQL,caption={Câu lệnh kiểm tra bất biến \texttt{scripts/\allowbreak{}invariant.sql}.}]
+-- Invariant: A = T = B = H (runs on both PostgreSQL and MySQL)
+SELECT (SELECT COALESCE(SUM(abalance), 0) FROM pgbench_accounts) AS a_sum,
+       (SELECT COALESCE(SUM(tbalance), 0) FROM pgbench_tellers)  AS t_sum,
+       (SELECT COALESCE(SUM(bbalance), 0) FROM pgbench_branches) AS b_sum,
+       (SELECT COALESCE(SUM(delta), 0)    FROM pgbench_history)  AS h_sum,
+       (SELECT COUNT(*)                   FROM pgbench_history)  AS h_count;
+\end{lstlisting}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Ghi nhật ký xác nhận và đối soát (thí nghiệm C)}
+
+\Needspace{9\baselineskip}
+\begin{lstlisting}[language=Python,caption={Đoạn chính của \texttt{workload/\allowbreak{}crash\_\allowbreak{}client.py}: hai tệp nhật ký ``đã gửi'' và ``đã xác nhận'' được ghi trên máy thật, ngoài vùng sự cố.}]
+txn = no * 10**9 + n  # unique txn_id per transaction
+cur.execute(SQL[0], (delta, aid))  # 4 UPDATE/SELECT statements as in B.1
+...
+cur.execute(SQL[4], (tid, bid, aid, delta, txn))  # INSERT with txn_id
+sent.write(f"{txn}\n")  # logged BEFORE sending COMMIT
+con.commit()
+ack.write(f"{txn},{time.time():.6f}\n")  # logged AFTER COMMIT returns successfully
+\end{lstlisting}
+
+\Needspace{8\baselineskip}
+\begin{lstlisting}[language=Python,caption={Phép đối soát trong \texttt{scripts/\allowbreak{}reconcile.py}.}]
+inflight = sent - ack_set  # COMMIT sent but no reply received
+lost     = ack_set - present  # acknowledged but missing from the DB
+inflight_committed = inflight & present  # in flight but actually persisted
+phantom  = present - ack_set - inflight  # in the DB but never sent (must be 0)
+rpo_ms   = (max(ack.values()) - min(ack[t] for t in lost)) * 1000 if lost else 0
+\end{lstlisting}

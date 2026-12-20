@@ -1,0 +1,234 @@
+\documentclass[a4paper,12pt,oneside]{book}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage{times}
+  \usepackage[utf8]{vietnam}
+\else
+  \usepackage{fontspec}
+  \setmainfont[Ligatures=TeX]{TeX Gyre Termes}
+  \setmonofont[Scale=0.86]{Liberation Mono}
+  % Lưới an toàn cho ký hiệu Unicode hiếm (chỉ XeLaTeX/LuaLaTeX); bộ chuyển đổi đã đổi
+  % các ký hiệu thường gặp sang lệnh LaTeX nên pdfLaTeX vẫn biên dịch được.
+  \newfontfamily\symfont{DejaVu Sans}
+  \usepackage{newunicodechar}
+  \newunicodechar{✓}{{\symfont ✓}}
+  \newunicodechar{→}{{\symfont →}}
+  \newunicodechar{∈}{{\symfont ∈}}
+  \newunicodechar{∖}{{\symfont ∖}}
+  \newunicodechar{∪}{{\symfont ∪}}
+  \newunicodechar{≥}{{\symfont ≥}}
+  \newunicodechar{≤}{{\symfont ≤}}
+  \newunicodechar{≈}{{\symfont ≈}}
+\fi
+\usepackage{appendix}
+\usepackage[shortlabels]{enumitem}
+\setlist{itemsep=3pt, topsep=4pt, parsep=0pt, partopsep=0pt}
+\setlist[itemize]{leftmargin=0.9cm}
+\setlist[enumerate]{leftmargin=0.9cm}
+\usepackage{booktabs}
+\usepackage{rotating}
+\usepackage{hhline}
+\usepackage{colortbl}
+\usepackage{afterpage}
+\usepackage{mathtools}
+\usepackage{setspace}
+\usepackage{amstext, amsmath, latexsym, amsbsy, amssymb, amsthm, amsfonts, multicol, nccmath}
+
+\usepackage[left=3cm,right=2cm,top=2.5cm,bottom=3cm,footskip=40pt]{geometry}
+\usepackage{pdflscape}
+\usepackage{array}
+\newcolumntype{C}[1]{>{\centering\let\newline\\\arraybackslash\hspace{0pt}}p{#1}}
+\newcolumntype{L}[1]{>{\raggedright\let\newline\\\arraybackslash\hspace{0pt}}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\let\newline\\\arraybackslash\hspace{0pt}}p{#1}}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{longtable}
+\setcounter{secnumdepth}{4}
+\usepackage[section]{placeins}
+\usepackage{xltabular}
+\usepackage{needspace}
+\usepackage[square, comma, numbers, sort&compress]{natbib}
+\setlength{\parindent}{1cm}
+\usepackage{xcolor}
+\usepackage{indentfirst}
+\usepackage{exscale, eucal}
+\usepackage{fancyhdr}
+\usepackage{fncychap}
+\usepackage{graphicx}
+\usepackage{etoolbox}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{calc, arrows, decorations.pathmorphing, backgrounds, positioning, fit, shapes, shapes.geometric, decorations.pathreplacing, decorations.text}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usepackage{titlesec}
+\usepackage[labelsep=period]{caption}
+\DeclareCaptionFormat{myformat}{\fontsize{12}{14}\selectfont#1#2#3}
+\captionsetup{format=myformat}
+\captionsetup[lstlisting]{singlelinecheck=false, margin=0.4cm}
+\titlelabel{\thetitle.\,\,}
+\titleformat{\chapter}[display]
+  {\fontsize{14}{16}\selectfont\bfseries\centering}
+  {\MakeUppercase{\chaptertitlename}\ \thechapter}{0pt}{\fontsize{14}{16}\selectfont\MakeUppercase}
+\titlespacing{\chapter}{0pt}{0pt}{30pt}
+\titleformat*{\section}{\fontsize{13.5}{15}\selectfont\bfseries}
+\titleformat*{\subsection}{\fontsize{13}{15}\selectfont\bfseries\slshape}
+\titleformat*{\subsubsection}{\fontsize{13}{15}\selectfont\slshape}
+\titleformat*{\paragraph}{\fontsize{12.5}{15}\selectfont\bfseries}
+\titleformat*{\subparagraph}{\fontsize{12.5}{15}\selectfont\bfseries}
+\graphicspath{{figures/}}
+
+\titlespacing\section{0pt}{8pt plus 4pt minus 2pt}{2pt plus 2pt minus 2pt}
+\titlespacing\subsection{0pt}{6pt plus 4pt minus 2pt}{2pt plus 2pt minus 2pt}
+\titlespacing\subsubsection{0pt}{6pt plus 4pt minus 2pt}{0pt plus 2pt minus 2pt}
+
+\usepackage{tocloft}
+\cftsetpnumwidth{20pt}
+% Mục lục: dòng chương dạng "CHƯƠNG 1. TÊN CHƯƠNG ...... trang" (chỉ dùng tocloft)
+\renewcommand{\cftchapfont}{\fontsize{13}{14}\selectfont}
+\renewcommand{\cftchappagefont}{\fontsize{13}{14}\selectfont}
+\renewcommand{\cftchappresnum}{\MakeUppercase{\chaptername}\ }
+\renewcommand{\cftchapaftersnum}{.}
+\newlength{\chapnumw}
+\settowidth{\chapnumw}{\fontsize{13}{14}\selectfont PHỤ LỤC A.\ \ }
+\setlength{\cftchapnumwidth}{\chapnumw}
+\renewcommand{\cftchapleader}{\cftdotfill{\cftdotsep}}
+\setlength{\cftbeforechapskip}{4pt}
+\renewcommand{\cftsecaftersnum}{.}
+\renewcommand{\cftsubsecaftersnum}{.}
+
+\newtheorem{definition}{\bf Định nghĩa}[chapter]
+\newtheorem{theorem}{\bf Định lý}[chapter]
+\newtheorem{lemma}{\bf Bổ đề}[chapter]
+
+\renewcommand{\cftfigfont}{Hình~}
+\renewcommand{\cfttabfont}{Bảng~}
+\ifPDFTeX\else
+  \renewcommand{\chaptername}{Chương}
+  \renewcommand{\figurename}{Hình}
+  \renewcommand{\tablename}{Bảng}
+  \renewcommand{\lstlistingname}{Đoạn mã}
+\fi
+\makeatletter
+\renewcommand\@biblabel[1]{[#1]}
+\makeatother
+\renewcommand{\baselinestretch}{1.35}
+\emergencystretch=3em
+% Tiếng Việt không ngắt âm tiết: tắt gạch nối tự động (tránh "check-point" bị tách dòng)
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\flushbottom
+\renewcommand*{\bibfont}{\fontsize{11.5}{14}\selectfont\raggedright}
+\setlength{\bibsep}{2.5pt}
+
+% Kiểu hiển thị đoạn mã (SQL, Python, Bash)
+\definecolor{codebg}{RGB}{247,248,250}
+\definecolor{codeframe}{RGB}{205,212,220}
+\definecolor{codekw}{RGB}{0,82,155}
+\definecolor{codestr}{RGB}{163,21,21}
+\definecolor{codecmt}{RGB}{75,120,75}
+
+
+\lstset{
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecmt}\itshape,
+  breaklines=true,
+  breakatwhitespace=false,
+  tabsize=2,
+  showstringspaces=false,
+  captionpos=t,
+  extendedchars=true,
+  columns=fullflexible,
+  keepspaces=true,
+  xleftmargin=0.4cm,
+  xrightmargin=0.4cm,
+  aboveskip=8pt,
+  belowskip=8pt
+}
+
+\usepackage[hidelinks, unicode]{hyperref}
+\urlstyle{same}
+
+\begin{document}
+\fontsize{13}{15.5}\selectfont
+
+% --- Trang bìa ngoài & bìa trong ---
+\pagestyle{empty}
+\input{cover/bia-ngoai}
+\newpage
+\pagestyle{plain}
+\pagenumbering{gobble}
+\input{cover/bia-trong}
+\newpage
+
+% --- Đánh số trang từ Lời cảm ơn ---
+\pagenumbering{arabic}
+\setlength{\parindent}{1cm}
+\setlength{\parskip}{0.5ex}
+\fontsize{13}{16}\selectfont
+
+\input{cover/loi-cam-on-tom-tat}
+\newpage
+
+\renewcommand{\contentsname}{\vspace{-50pt}\centerline{\fontsize{14}{16}\selectfont\MakeUppercase{Mục lục}}}
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{Mục lục}
+\tableofcontents
+\clearpage
+
+\input{cover/viet-tat}
+
+% Ba danh mục nối tiếp nhau, không sang trang mới
+\begingroup
+\let\clearpage\relax
+\let\cleardoublepage\relax
+\vspace{18pt}
+\phantomsection
+\addcontentsline{toc}{chapter}{Danh mục hình vẽ}
+\renewcommand{\listfigurename}{\centerline{\fontsize{14}{16}\selectfont\MakeUppercase{Danh mục hình vẽ}}}
+\listoffigures
+\vspace{18pt}
+\phantomsection
+\addcontentsline{toc}{chapter}{Danh mục bảng biểu}
+\renewcommand{\listtablename}{\centerline{\fontsize{14}{16}\selectfont\MakeUppercase{Danh mục bảng biểu}}}
+\listoftables
+\endgroup
+\clearpage
+
+% --- Nội dung chính ---
+\pagestyle{plain}
+
+% Mở đầu: bảng đánh số 1, 2 (chưa thuộc chương nào)
+\renewcommand{\thetable}{\arabic{table}}
+\input{chapter/Chap0_MoDau}
+\newpage
+\renewcommand{\thetable}{\thechapter.\arabic{table}}
+\input{chapter/Chap1_GioiThieuPostgreSQL}
+\newpage
+\input{chapter/Chap2_CoCheDoBen}
+\newpage
+\input{chapter/Chap3_PhuongPhap}
+\newpage
+\input{chapter/Chap4_KetQua}
+\newpage
+\input{chapter/Chap5_KetLuan}
+\newpage
+
+% --- Phụ lục ---
+\appendix
+\renewcommand{\chaptername}{Phụ lục}
+\renewcommand{\appendixname}{Phụ lục}
+\addtocontents{toc}{\protect\renewcommand{\protect\chaptername}{Phụ lục}}
+\input{appendix/PhuLuc}
+\newpage
+
+% --- Tài liệu tham khảo ---
+\input{chapter/TaiLieuThamKhao}
+
+\end{document}

@@ -1,0 +1,78 @@
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{Mở đầu}
+\chapter*{Mở đầu}
+\markboth{Mở đầu}{Mở đầu}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section*{1. Bối cảnh và lý do chọn đề tài}
+
+Trong các hệ thống nghiệp vụ như ngân hàng, ví điện tử hay quản lý đơn hàng, một giao dịch đã được báo ``thành công'' thì không được phép biến mất. Đây là thuộc tính bền vững (\textit{Durability}), chữ D trong bộ bốn tính chất ACID của giao dịch [5], [6]. Thách thức nằm ở chỗ dữ liệu được xử lý trong bộ nhớ RAM, vốn mất sạch khi tiến trình, hệ điều hành hoặc nguồn điện gặp sự cố, trong khi việc chờ dữ liệu được ghi chắc chắn xuống đĩa (\texttt{fsync}) lại chậm hơn hàng nghìn lần so với thao tác trong bộ nhớ.
+
+Các hệ quản trị cơ sở dữ liệu giải bài toán này bằng nhật ký ghi trước (\textit{Write-Ahead Logging}) [7]: chỉ cần nhật ký của giao dịch xuống đĩa là đủ để báo COMMIT, còn trang dữ liệu được ghi sau. Tuy vậy, mỗi COMMIT vẫn phải chờ ít nhất một lần \texttt{fsync}, và với ổ đĩa phổ thông, điều đó giới hạn hệ thống ở vài trăm giao dịch mỗi giây khi chỉ có một client. Vì vậy cả \textbf{PostgreSQL} lẫn \textbf{MySQL InnoDB}, hai hệ quản trị mã nguồn mở phổ biến nhất, đều cung cấp tham số cho phép \textbf{không chờ} \texttt{fsync} khi COMMIT, và nhiều hệ thống thực tế đang bật các tham số này để tăng tốc. Bên cạnh đó, trang dữ liệu 8--16 KB lớn hơn đơn vị ghi nguyên tử của ổ đĩa nên có thể bị ghi dở (rách trang) khi mất điện, đòi hỏi thêm một cơ chế bảo vệ trang có chi phí riêng.
+
+Tài liệu chính thức của hai hệ [2], [3] chỉ nêu định tính rằng các cấu hình nới lỏng ``có thể làm mất vài giao dịch gần nhất'', mà không cho biết nhanh hơn bao nhiêu lần, mất bao nhiêu giao dịch, và mất trong loại sự cố nào. Đề tài được chọn để trả lời trực diện những câu hỏi định lượng đó bằng thực nghiệm có kiểm soát trên cùng một máy, với sự cố được gây ra có chủ đích và từng giao dịch được đối soát sau phục hồi.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section*{2. Phạm vi nghiên cứu và câu hỏi nghiên cứu}
+
+Để đi sâu vào bản chất kỹ thuật thay vì dàn trải, đề tài tập trung vào \textbf{hai hệ quản trị} (PostgreSQL 16 và MySQL 8.4 LTS với bộ máy lưu trữ InnoDB), \textbf{một bài toán dữ liệu} (giao dịch ngân hàng chuẩn TPC-B [8], 5 triệu tài khoản) và \textbf{hai mức sự cố} có thể gây ra lặp lại an toàn: sập tiến trình DBMS và sập hệ điều hành (ngắt nguồn máy ảo). Mất điện vật lý chỉ được phân tích lý thuyết. Ba câu hỏi nghiên cứu được tổng hợp trong Bảng~\ref{tab-rq}.
+
+\begin{table}[!htb]
+\centering
+\caption{Tổng hợp ba câu hỏi nghiên cứu cốt lõi (RQ1--RQ3).}\label{tab-rq}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{1.15cm} L{3.35cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Mã} & \textbf{Trọng tâm} & \textbf{Nội dung câu hỏi nghiên cứu} \\
+\midrule
+\textbf{RQ1} & Chi phí chờ flush log khi COMMIT (thí nghiệm A) & Chờ \texttt{fsync} nhật ký khi COMMIT làm thông lượng (TPS) và độ trễ thay đổi bao nhiêu so với cấu hình nới lỏng, ở 1, 8 và 32 client; \textit{group commit} giảm chi phí này tới đâu? \\
+\textbf{RQ2} & Chi phí bảo vệ trang (thí nghiệm B) & Full-Page Writes của PostgreSQL và Doublewrite Buffer của InnoDB tốn chi phí ở đâu (lượng nhật ký, lượng ghi đĩa, TPS) và chi phí đó phân bố theo thời gian như thế nào? \\
+\textbf{RQ3} & Mất dữ liệu và phục hồi khi sự cố thật (thí nghiệm C) & Khi sập tiến trình và sập hệ điều hành, mỗi cấu hình có làm mất giao dịch đã COMMIT không, mất bao nhiêu (RPO), dữ liệu có còn nhất quán không và phục hồi mất bao lâu (RTO)? \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section*{3. Mục tiêu và nội dung thực hiện}
+
+\begin{itemize}
+  \item \textbf{Phân tích có hệ thống cơ chế đảm bảo độ bền của hai hệ:} đường đi của dữ liệu từ bộ nhớ xuống đĩa, nhật ký ghi trước và chính sách flush khi COMMIT, \textit{group commit}, hai cách chống rách trang, checkpoint và quy trình phục hồi; từ đó rút ra dự đoán định lượng trước khi đo.
+  \item \textbf{Thiết kế và triển khai bộ thực nghiệm có kiểm soát biến:} hai hệ trong container Docker với cấu hình nền tương đương, cùng dữ liệu và cùng workload; mỗi thí nghiệm chỉ thay đổi một nhóm tham số; bất biến dữ liệu được kiểm tra sau mọi lần chạy; công cụ bơm tải ghi nhật ký từng giao dịch đã xác nhận để đối soát sau sự cố.
+  \item \textbf{Đề xuất cấu hình và phân tích giới hạn:} đối chiếu kết quả với dự đoán, rút ra khung lựa chọn cấu hình theo loại ứng dụng và nêu rõ những gì thực nghiệm chưa kiểm chứng được.
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section*{4. Bố cục của báo cáo}
+
+\begin{itemize}
+  \item \textit{Chương 1. Giới thiệu và triển khai PostgreSQL:} tổng quan, kiến trúc tiến trình -- bộ nhớ -- lưu trữ, tính năng chính, mô hình triển khai thực nghiệm trên Docker và demo các chức năng cơ bản.
+  \item \textit{Chương 2. Cơ chế đảm bảo độ bền và phục hồi sau sự cố:} bài toán độ bền, WAL/redo log và chính sách flush, bảo vệ trang, checkpoint và phục hồi, tổng hợp so sánh cốt lõi hai hệ.
+  \item \textit{Chương 3. Phương pháp và thiết kế thực nghiệm:} máy đo, máy ảo, dữ liệu và workload, cấu hình nền, bất biến, thiết kế ba thí nghiệm và cách đối soát sau sự cố.
+  \item \textit{Chương 4. Kết quả thực nghiệm và phân tích:} kết quả, đối chiếu với dự đoán và phân tích kỹ thuật cho RQ1, RQ2, RQ3.
+  \item \textit{Chương 5. Khuyến nghị, giới hạn và kết luận:} khung chọn cấu hình theo loại ứng dụng, giới hạn thực nghiệm và hướng phát triển.
+  \item \textit{Phụ lục A và Phụ lục B:} cấu hình hạ tầng, tham số cố định, quy trình chạy và nguồn của từng chỉ số; lược đồ dữ liệu, mã giao dịch, câu lệnh kiểm tra bất biến và đoạn mã ghi nhật ký xác nhận.
+\end{itemize}
+Toàn bộ mã nguồn (cấu hình Docker, script chạy thí nghiệm, công cụ đối soát), dữ liệu kết quả đo và video demo thí nghiệm C (3 phút 42 giây, có phụ đề) được công bố tại kho lưu trữ \url{https://github.com/MihnixArch0n/uet-dbms} [12].
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section*{5. Phân công công việc}
+
+\begin{table}[!htb]
+\centering
+\caption{Phân công công việc trong nhóm.}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{3.65cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X L{3.75cm}}
+\toprule
+\textbf{Thành viên} & \textbf{Nội dung chính} & \textbf{Phần báo cáo} \\
+\midrule
+Vũ Việt Anh \newline (24020033) & Kiểm chứng PostgreSQL, thí nghiệm A (chi phí flush log), lý thuyết WAL/flush, ghép báo cáo & Chương 1; 2.1, 2.2; 4.1; Chương 5 \\
+Phạm Tuấn Minh \newline (24020240) & Kiểm chứng MySQL, thí nghiệm B (bảo vệ trang), lý thuyết Full-Page Writes / doublewrite, slide & 2.3, 2.5; 4.2 \\
+Trần Minh Hiếu \newline (24020132) & Chuẩn bị máy đo, sinh dữ liệu, máy ảo, thí nghiệm C (crash recovery), video demo & 2.4; Chương 3; 4.3; Phụ lục \\
+\bottomrule
+\end{tabularx}
+\end{table}

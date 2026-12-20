@@ -1,0 +1,202 @@
+\clearpage
+\chapter{Cơ chế đảm bảo độ bền và phục hồi sau sự cố}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Bài toán độ bền dữ liệu}\label{sec-dat-van-de}
+
+Trong mô hình ACID, thuộc tính \textbf{Durability} (độ bền) đòi hỏi: một khi hệ quản trị đã xác nhận COMMIT với client, dữ liệu của giao dịch đó không được mất dù hệ thống sập ngay sau đó.
+
+Đường đi của dữ liệu từ lúc sửa đổi đến khi an toàn trên đĩa gồm nhiều tầng:
+
+\begin{enumerate}
+  \item Bộ đệm của DBMS (shared buffers / InnoDB buffer pool).
+  \item Page cache của hệ điều hành (sau lệnh \texttt{write()}).
+  \item Cache của bộ điều khiển ổ đĩa.
+  \item Bề mặt từ tính / flash (sau \texttt{fsync()} hoặc tương đương).
+\end{enumerate}
+Mỗi loại sự cố xóa một số tầng khác nhau:
+
+\begin{itemize}
+  \item \textbf{Crash tiến trình DBMS} (kill -9, OOM\ldots{}): mất toàn bộ bộ nhớ của tiến trình, nhưng page cache của hệ điều hành vẫn còn.
+  \item \textbf{Crash hệ điều hành} (kernel panic, tắt nguồn ảo\ldots{}): mất thêm page cache.
+  \item \textbf{Mất điện thật}: có thể mất cả cache của ổ đĩa nếu ổ không tôn trọng lệnh flush.
+\end{itemize}
+Ghi thẳng trang dữ liệu khi COMMIT sẽ rất chậm vì truy cập ngẫu nhiên. Nguyên tắc \textbf{Write-Ahead Logging} (WAL) [4] giải quyết bằng cách: mọi thay đổi được ghi tuần tự vào log trước; chỉ khi log đã xuống đĩa thì mới được phép báo COMMIT thành công. Trang dữ liệu có thể được ghi sau (lazy).
+
+Tuy nhiên WAL không giải quyết hết mọi vấn đề. Trang dữ liệu của DBMS (8 KB ở PostgreSQL, 16 KB ở InnoDB) lớn hơn đơn vị ghi nguyên tử phổ biến của hệ điều hành và ổ đĩa (thường 4 KB). Nếu hệ thống sập giữa lúc ghi một trang, trang đó có thể bị \textbf{rách} (torn page) -- nửa cũ nửa mới -- và log thay đổi không đủ để sửa. Do đó cần cơ chế bảo vệ trang riêng (Full-Page Writes hoặc doublewrite buffer).
+
+Hai vấn đề trên là độc lập:
+
+\begin{itemize}
+  \item Mất giao dịch đã COMMIT $\rightarrow$ giải quyết bằng \textbf{flush log} khi COMMIT.
+  \item Trang hỏng do ghi dở $\rightarrow$ giải quyết bằng \textbf{bảo vệ trang}.
+\end{itemize}
+Đây là lý do nhóm tách thành hai thí nghiệm A và B, mỗi thí nghiệm chỉ thay đổi một trong hai cơ chế.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.95\linewidth]{H1_duong_di_du_lieu.png}
+\caption{Đường đi của dữ liệu từ DBMS đến đĩa và phạm vi mất dữ liệu của từng loại sự cố.}
+\end{figure}
+
+Ba câu hỏi nghiên cứu ở Bảng~\ref{tab-rq} lần lượt đo chi phí của cơ chế thứ nhất (RQ1), chi phí của cơ chế thứ hai (RQ2) và hiệu quả thật của cả hai khi sự cố xảy ra (RQ3).
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Nhật ký ghi trước và chính sách flush khi COMMIT}\label{sec-co-che}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{PostgreSQL -- WAL và synchronous\_commit}
+
+Mọi thay đổi dữ liệu trong PostgreSQL đều sinh ra một hoặc nhiều bản ghi WAL trong \textbf{WAL buffers} (vùng nhớ chia sẻ). Khi một giao dịch thực hiện COMMIT, backend ghi các bản ghi WAL còn lại ra đĩa và -- tùy cấu hình -- gọi \texttt{fsync} (hoặc \texttt{fdatasync}) đến vị trí LSN của bản ghi commit.
+
+Tham số then chốt [3]:
+
+\begin{itemize}
+  \item \texttt{synchronous\_\allowbreak{}commit = on} (mặc định): backend \textbf{chờ} WAL đã được flush xuống đĩa ổn định rồi mới trả lời client. Đây là cấu hình bền vững.
+  \item \texttt{synchronous\_\allowbreak{}commit = off}: backend trả lời client ngay sau khi bản ghi commit đã nằm trong WAL buffers. Tiến trình WAL writer sẽ flush sau theo chu kỳ \texttt{wal\_\allowbreak{}writer\_\allowbreak{}delay} (mặc định 200 ms). Tài liệu chính thức nêu cửa sổ mất dữ liệu tối đa khoảng ba lần chu kỳ này, nhưng dữ liệu vẫn nhất quán (không bị rách).
+\end{itemize}
+Lưu ý quan trọng: \texttt{synchronous\_\allowbreak{}commit = off} \textbf{khác} với \texttt{fsync = off}. Tắt \texttt{fsync} có thể dẫn đến hỏng dữ liệu hoàn toàn và không được dùng trong thí nghiệm.
+
+\textbf{Group commit}: khi nhiều backend cùng chờ fsync, PostgreSQL gom chúng lại và chỉ thực hiện một lần \texttt{fsync} cho cả nhóm. Cơ chế này giải thích vì sao TPS tăng đáng kể khi số client tăng, dù chi phí một lần fsync vẫn cao. Các tham số \texttt{commit\_\allowbreak{}delay} và \texttt{commit\_\allowbreak{}siblings} điều khiển hành vi group commit.
+
+File WAL nằm trong \texttt{pg\_\allowbreak{}wal/\allowbreak{}}, mỗi file 16 MB, được tái sử dụng theo cơ chế checkpoint.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{MySQL InnoDB -- Redo log và innodb\_flush\_log\_at\_trx\_commit}
+
+InnoDB cũng dùng write-ahead logging. Mọi thay đổi được ghi vào \textbf{redo log} (vòng tròn, kích thước cố định) [2]. Tham số tương ứng:
+
+\begin{itemize}
+  \item \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit = 1}: mỗi COMMIT đều flush log xuống đĩa. Cấu hình bền vững nhất.
+  \item \texttt{= 2}: ghi log vào page cache của hệ điều hành mỗi COMMIT, nhưng chỉ flush xuống đĩa khoảng mỗi giây. An toàn với crash tiến trình, nhưng có thể mất khoảng 1 giây giao dịch cuối khi crash hệ điều hành.
+  \item \texttt{= 0}: log được ghi và flush khoảng mỗi giây. Có thể mất dữ liệu ngay cả với crash tiến trình.
+\end{itemize}
+Khi bật binlog, InnoDB còn phải đồng bộ thêm một lần nữa (\texttt{sync\_\allowbreak{}binlog}). Trong thí nghiệm này binlog bị tắt (\texttt{skip-{}log-{}bin}) để chỉ so sánh chi phí redo log với WAL.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Cấu hình bền vững dùng trong thí nghiệm}
+
+Cấu hình bền vững của hai hệ (PostgreSQL \texttt{fsync = on}, \texttt{synchronous\_\allowbreak{}commit = on}, \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = on}; InnoDB \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit = 1}, \texttt{innodb\_\allowbreak{}doublewrite = ON}) là cấu hình nền chung của mọi thí nghiệm, liệt kê đầy đủ ở Bảng~\ref{tab-cfg}. Thí nghiệm A \textbf{chỉ} thay đổi tham số flush log, giữ nguyên cơ chế bảo vệ trang. Nhờ vậy có thể đo riêng chi phí của việc chờ fsync khi COMMIT.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Bảo vệ trang dữ liệu (Full-Page Writes và Doublewrite Buffer)}\label{sec-bao-ve-trang}
+
+Cơ chế WAL chỉ đảm bảo dữ liệu thay đổi ở mức logic/vật lý (physical-logical redo) đã được đẩy ra nhật ký trước khi COMMIT, nhưng không tự bảo vệ được \textbf{trang dữ liệu} khi trang đó đang được ghi dở xuống thiết bị lưu trữ. Kích thước một trang của hệ quản trị CSDL (8 KB ở PostgreSQL và 16 KB ở MySQL InnoDB) lớn hơn đơn vị ghi nguyên tử phổ biến của hệ điều hành và ổ đĩa (thường là 512 byte hoặc 4 KB). Nếu hệ điều hành sập hoặc mất điện đúng lúc trang đang được ghi, trên đĩa sẽ xuất hiện trạng thái \textbf{rách trang} (torn page / partial page write): một phần trang mang nội dung mới, phần còn lại vẫn giữ nội dung cũ. Khi khởi động lại, các bản ghi thay đổi mức dòng không đủ thông tin để tái tạo trang nền bị hỏng này.
+
+Để xử lý triệt để nguy cơ rách trang, PostgreSQL và MySQL InnoDB chọn hai hướng thiết kế khác nhau: PostgreSQL nhúng ảnh trang vào chính luồng WAL (\textbf{Full-Page Writes}), còn InnoDB dùng một vùng đệm ghi kép tách biệt (\textbf{Doublewrite Buffer}).
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{PostgreSQL - Full-Page Writes (\texttt{full\_\allowbreak{}page\_\allowbreak{}writes})}
+
+Theo tài liệu chính thức của PostgreSQL 16 [3], khi tham số \texttt{full\_\allowbreak{}page\_\allowbreak{}writes} ở trạng thái \texttt{on} (mặc định), ở \textbf{lần sửa đổi đầu tiên} của mỗi trang dữ liệu sau một lần checkpoint, server ghi \textbf{toàn bộ nội dung trang} (Full-Page Image - FPI, tối đa 8 KB trước khi nén) vào WAL. Trong pha phục hồi sau sự cố, PostgreSQL bắt đầu phát lại WAL từ redo point của checkpoint gần nhất; mọi trang bị sửa sau checkpoint đó đều có một bản FPI nguyên vẹn nằm trong WAL, giúp ghi đè hoàn toàn các trang có thể bị rách trước khi áp dụng các bản ghi thay đổi tiếp theo.
+
+Các đặc điểm vận hành quan trọng của cơ chế này:
+
+\begin{itemize}
+  \item \textbf{Liên hệ trực tiếp với chu kỳ checkpoint:} Vì trạng thái ``đã có FPI hay chưa'' được đặt lại sau mỗi checkpoint, ngay sau khi checkpoint hoàn tất sẽ xuất hiện một đợt tăng vọt dung lượng WAL do hàng loạt trang nóng bị sửa lần đầu đều phải ghi kèm FPI. Khoảng cách giữa các checkpoint (\texttt{checkpoint\_\allowbreak{}timeout}, nhóm dùng \texttt{5min}; \texttt{max\_\allowbreak{}wal\_\allowbreak{}size}, nhóm dùng \texttt{4GB}) càng ngắn thì chi phí FPI càng lớn.
+  \item \textbf{Tác động của \texttt{-{}-{}data-{}checksums} và \texttt{wal\_\allowbreak{}log\_\allowbreak{}hints}:} Khi CSDL bật kiểm tra tổng kiểm (checksums) lúc khởi tạo - như cấu hình của nhóm - hoặc bật \texttt{wal\_\allowbreak{}log\_\allowbreak{}hints = on}, ngay cả những cập nhật không trọng yếu như đánh dấu \textbf{hint bits} (trạng thái khả kiến giao dịch trên header của tuple) ở lần đầu sau checkpoint cũng bắt buộc ghi FPI vào WAL qua bản ghi \texttt{XLOG/\allowbreak{}FPI\_\allowbreak{}FOR\_\allowbreak{}HINT}. Điều này đảm bảo checksum của trang luôn khớp khi phục hồi.
+  \item \textbf{Đánh đổi khi tắt:} Đặt \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = off} giúp giảm mạnh lượng WAL sinh ra và áp lực I/O tuần tự, nhưng làm tăng rủi ro hỏng dữ liệu âm thầm hoặc không thể phục hồi sau sự cố hệ điều hành/mất điện. Tài liệu PostgreSQL khuyến cáo chỉ tắt khi lớp lưu trữ hoặc hệ thống tập tin (như ZFS) đảm bảo ghi nguyên tử trọn vẹn từng trang 8 KB.
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{MySQL InnoDB - Doublewrite Buffer (\texttt{innodb\_\allowbreak{}doublewrite})}
+
+Khác với PostgreSQL, MySQL 8.4 InnoDB không nhúng ảnh trang vào redo log mà sử dụng \textbf{doublewrite buffer}: một vùng lưu trữ trung gian nơi InnoDB ghi các trang bẩn được đẩy ra từ buffer pool \textbf{trước khi} ghi chúng vào đúng vị trí trong các file dữ liệu tablespace. Nếu hệ điều hành hoặc hệ thống lưu trữ gặp sự cố giữa lúc ghi trang vào tablespace, InnoDB sẽ tìm bản sao nguyên vẹn của trang trong doublewrite buffer để khôi phục trong quá trình crash recovery. Tài liệu MySQL [2] liệt kê cả trường hợp tiến trình \texttt{mysqld} thoát đột ngột, nhưng khi chỉ tiến trình bị dừng, lệnh ghi đã gửi xuống hệ điều hành vẫn được hoàn tất nên trường hợp này hiếm khi gây rách trang.
+
+Theo tài liệu MySQL 8.4 [2], dù mỗi trang bẩn được ghi hai lần, doublewrite buffer không làm tăng gấp đôi số lượng thao tác I/O ngẫu nhiên: dữ liệu được ghi vào các file doublewrite (\texttt{\#ib\_\allowbreak{}*} trong \texttt{innodb\_\allowbreak{}doublewrite\_\allowbreak{}dir}, mặc định nằm cùng thư mục dữ liệu) thành từng lô tuần tự lớn chỉ với một lần gọi \texttt{fsync()}, sau đó mới ghi ra các vị trí đích trong tablespace.
+
+Các chế độ cấu hình của \texttt{innodb\_\allowbreak{}doublewrite} trong MySQL 8.4:
+
+\begin{itemize}
+  \item \texttt{ON} / \texttt{DETECT\_\allowbreak{}AND\_\allowbreak{}RECOVER} (mặc định): ghi đầy đủ nội dung trang vào doublewrite buffer và dùng chúng để sửa các trang ghi dở khi phục hồi.
+  \item \texttt{DETECT\_\allowbreak{}ONLY}: chỉ ghi metadata vào doublewrite buffer để phát hiện trang rách, không ghi nội dung trang và không tự phục hồi trang.
+  \item \texttt{OFF}: tắt hoàn toàn doublewrite buffer (chỉ nên dùng khi benchmark hoặc trên phần cứng hỗ trợ ghi nguyên tử như Fusion-io NVMFS). Trong MySQL 8.4, có thể đổi động giữa \texttt{ON}/\texttt{DETECT\_\allowbreak{}AND\_\allowbreak{}RECOVER} và \texttt{DETECT\_\allowbreak{}ONLY}, nhưng chuyển đổi giữa bật và \texttt{OFF} bắt buộc phải khởi động lại server.
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{So sánh hai cơ chế bảo vệ trang}
+
+Bảng~\ref{tab-so-sanh-bao-ve-trang} đặt hai cơ chế cạnh nhau theo các tiêu chí: dữ liệu được ghi thêm ở đâu, khi nào phát sinh chi phí và cơ chế được dùng thế nào khi phục hồi.
+
+\begin{table}[!htb]
+\centering
+\caption{So sánh cơ chế chống rách trang giữa PostgreSQL 16 và MySQL 8.4 InnoDB.}\label{tab-so-sanh-bao-ve-trang}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{>{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Tiêu chí} & \textbf{PostgreSQL (\texttt{full\_\allowbreak{}page\_\allowbreak{}writes})} & \textbf{MySQL InnoDB (\texttt{innodb\_\allowbreak{}doublewrite})} \\
+\midrule
+Kích thước trang & 8 KB & 16 KB \\
+Nơi lưu bản sao trang & Ghi trực tiếp vào luồng WAL (FPI) & Ghi vào file doublewrite riêng (\texttt{\#ib\_\allowbreak{}*}) \\
+Thời điểm bảo vệ & Chỉ lần sửa đầu tiên của trang sau mỗi checkpoint & Mỗi lần đẩy trang bẩn từ buffer pool xuống đĩa \\
+Ảnh hưởng của checkpoint & Mạnh: tạo đỉnh WAL ngay sau mỗi checkpoint & Gián tiếp qua tốc độ đẩy trang bẩn (fuzzy checkpoint) \\
+Tính chất I/O phụ thêm & Tăng dung lượng WAL tuần tự (và chi phí lưu trữ/archiving) & Nhân đôi lượng ghi trang (một lượt tuần tự vào dblwr + một lượt vào tablespace) \\
+Rủi ro khi tắt & Rách trang không sửa được khi crash OS / mất điện & Rách trang không sửa được khi crash OS / mất điện \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Checkpoint và phục hồi sau sự cố}\label{sec-checkpoint}
+
+Write-ahead logging bảo đảm giao dịch đã COMMIT không mất, nhưng nếu chỉ có log thì sau mỗi sự cố hệ thống phải phát lại toàn bộ log từ lúc khởi tạo. \textbf{Checkpoint} giới hạn khối lượng đó: tại một thời điểm, hệ quản trị ghi các trang bẩn (dirty page) trong bộ đệm xuống đĩa và ghi lại vị trí trong log mà từ đó việc phục hồi phải bắt đầu. Phần log trước vị trí này không còn cần cho phục hồi và có thể được tái sử dụng.
+
+\textbf{PostgreSQL.} Checkpoint [3] được kích hoạt khi hết \texttt{checkpoint\_\allowbreak{}timeout} (nhóm dùng 5 phút), khi lượng WAL sinh ra vượt \texttt{max\_\allowbreak{}wal\_\allowbreak{}size} (4 GB), hoặc khi có lệnh \texttt{CHECKPOINT}. Để tránh dồn I/O, tiến trình checkpointer rải việc ghi trang trong khoảng \texttt{checkpoint\_\allowbreak{}completion\_\allowbreak{}target} (0,9) của chu kỳ. Vị trí bắt đầu phục hồi (redo point, một LSN) được ghi vào file \texttt{global/\allowbreak{}pg\_\allowbreak{}control}. Khi khởi động sau sự cố, PostgreSQL:
+
+\begin{enumerate}
+  \item đọc \texttt{pg\_\allowbreak{}control} để biết checkpoint cuối và redo point;
+  \item phát lại (redo) mọi bản ghi WAL từ redo point đến cuối WAL hợp lệ, trong đó ảnh trang đầy đủ (full-page image) thay thế các trang có thể bị rách;
+  \item ghi một checkpoint kết thúc phục hồi (end-of-recovery checkpoint) rồi mới nhận kết nối.
+\end{enumerate}
+PostgreSQL không có pha undo. Giao dịch chưa COMMIT lúc sự cố vẫn để lại phiên bản dòng trong bảng, nhưng nhờ MVCC và trạng thái giao dịch lưu trong \texttt{pg\_\allowbreak{}xact}, các phiên bản này không bao giờ hiển thị và sẽ được VACUUM dọn sau. Log của PostgreSQL ghi rõ các mốc \texttt{redo starts at}, \texttt{redo done at} kèm thời gian đã chạy; nhóm dùng các dòng này để đo thời gian redo.
+
+\textbf{MySQL InnoDB.} InnoDB dùng \textbf{fuzzy checkpoint} [2]: không dừng hệ thống để ghi toàn bộ trang bẩn, mà liên tục đẩy dần trang bẩn theo thứ tự LSN và tiến điểm checkpoint (checkpoint LSN) lên. Dung lượng redo log (\texttt{innodb\_\allowbreak{}redo\_\allowbreak{}log\_\allowbreak{}capacity}, nhóm dùng 4 GB) giới hạn khoảng cách giữa checkpoint LSN và LSN hiện tại: khi redo log gần đầy, InnoDB buộc phải flush trang nhanh hơn. Khi khởi động sau sự cố, InnoDB:
+
+\begin{enumerate}
+  \item kiểm tra vùng doublewrite và khôi phục các trang bị rách từ bản sao ở đó;
+  \item đọc redo log từ checkpoint LSN và áp dụng các bản ghi redo (log ghi \texttt{Starting crash recovery}, \texttt{Applying a batch of ... redo log records}, \texttt{Apply batch completed});
+  \item rollback các giao dịch chưa COMMIT bằng undo log. Bước này có thể chạy nền sau khi server đã nhận kết nối.
+\end{enumerate}
+Như vậy hai hệ khác nhau ở cấu trúc phục hồi: PostgreSQL chỉ có redo, còn InnoDB có redo rồi undo. Cả hai đều chỉ khôi phục trọn vẹn những giao dịch có bản ghi commit đã nằm trong log bền vững; giao dịch nào không có thì biến mất trọn vẹn. Đây là lý do bất biến bốn tổng (Chương~\ref{sec-pp}) phải luôn đúng sau phục hồi, kể cả với cấu hình không bền vững.
+
+\textbf{RPO, RTO và đánh đổi của checkpoint.} Hai chỉ số dùng để đánh giá khả năng chịu sự cố:
+
+\begin{itemize}
+  \item \textbf{RPO} (Recovery Point Objective): lượng dữ liệu đã xác nhận nhưng bị mất. Với cấu hình bền vững, RPO phải bằng 0. Với cấu hình lỏng, RPO bị chặn bởi chu kỳ flush log định kỳ (khoảng 3 $\times$ \texttt{wal\_\allowbreak{}writer\_\allowbreak{}delay} = 600 ms ở PostgreSQL, khoảng \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}timeout} = 1 giây ở InnoDB).
+  \item \textbf{RTO} (Recovery Time Objective): thời gian từ lúc khởi động lại đến khi hệ thống phục vụ được. RTO gồm thời gian redo, tỉ lệ với lượng log từ checkpoint cuối, cộng các việc khác khi khởi động.
+\end{itemize}
+Checkpoint càng dày thì log cần redo càng ít và RTO càng ngắn, nhưng hệ thống phải ghi trang thường xuyên hơn và với PostgreSQL sinh nhiều ảnh trang đầy đủ hơn (chi phí đo ở thí nghiệm B). Checkpoint càng thưa thì ngược lại. Thí nghiệm C (mục~\ref{sec-expC}) đo trực tiếp RPO và RTO của từng cấu hình.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Tổng hợp so sánh cơ chế cốt lõi của hai hệ}\label{sec-tong-hop-co-che}
+
+Bảng~\ref{tab-core} tổng hợp khác biệt cốt lõi giữa hai hệ trên các cơ chế đã trình bày. Mỗi dòng của bảng gắn với một thí nghiệm ở Chương 4: tham số chờ flush là đối tượng của RQ1, cơ chế chống rách trang là đối tượng của RQ2, còn checkpoint và quy trình phục hồi quyết định RPO và RTO ở RQ3.
+
+\begin{table}[!htb]
+\centering
+\caption{Tổng hợp so sánh cơ chế đảm bảo độ bền cốt lõi giữa PostgreSQL 16 và MySQL 8.4 InnoDB.}\label{tab-core}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{3.05cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Cơ chế} & \textbf{PostgreSQL 16} & \textbf{MySQL 8.4 InnoDB} \\
+\midrule
+\textbf{Nhật ký} & WAL: các tệp 16 MB nối tiếp trong \texttt{pg\_\allowbreak{}wal/\allowbreak{}}, tái sử dụng sau checkpoint & Redo log vòng tròn, dung lượng cố định (\texttt{innodb\_\allowbreak{}redo\_\allowbreak{}log\_\allowbreak{}capacity} = 4 GB) \\
+\textbf{Chờ flush khi COMMIT} (RQ1) & \texttt{synchronous\_\allowbreak{}commit} = on / off; khi off, WAL writer flush mỗi 200 ms & \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit} = 1 / 2 / 0; khi 2 hoặc 0, flush khoảng mỗi giây \\
+\textbf{Lệnh đồng bộ} & \texttt{fdatasync} (mặc định trên Linux) & \texttt{fsync} \\
+\textbf{Group commit} & Có; nhiều backend chờ chung một lần flush & Có; luồng \texttt{log\_\allowbreak{}writer} / \texttt{log\_\allowbreak{}flusher} gom nhiều giao dịch \\
+\textbf{Chống rách trang} (RQ2) & Full-Page Writes: ảnh trang 8 KB ghi vào WAL ở lần sửa đầu sau checkpoint & Doublewrite Buffer: trang 16 KB ghi vào vùng doublewrite trước khi ghi vào tệp dữ liệu \\
+\textbf{Checkpoint} & Theo \texttt{checkpoint\_\allowbreak{}timeout} hoặc \texttt{max\_\allowbreak{}wal\_\allowbreak{}size}, rải I/O theo \texttt{checkpoint\_\allowbreak{}completion\_\allowbreak{}target} & Fuzzy checkpoint: đẩy dần trang bẩn theo thứ tự LSN \\
+\textbf{Phục hồi} (RQ3) & Redo từ checkpoint cuối; không cần undo nhờ MVCC; kết thúc bằng một checkpoint & Sửa trang rách từ doublewrite, redo, rồi undo giao dịch dở dang \\
+\textbf{Mô hình tiến trình} & Mỗi kết nối một tiến trình (process-per-connection) & Mỗi kết nối một luồng (thread) \\
+\bottomrule
+\end{tabularx}
+\end{table}
