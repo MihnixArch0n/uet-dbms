@@ -1,0 +1,359 @@
+\clearpage
+\chapter{Kết quả thực nghiệm và phân tích kỹ thuật}
+
+Chương này trình bày kết quả của ba thí nghiệm A, B, C đã thiết kế ở Chương 3, tương ứng ba câu hỏi nghiên cứu RQ1--RQ3. Với thí nghiệm A và B, mọi số liệu trong bảng là trung bình cộng của 3 lần lặp độc lập kèm hệ số biến thiên (CV); với thí nghiệm C, mỗi ô gồm 3 hoặc 5 lần gây sự cố. Mỗi mục gồm bảng kết quả, đối chiếu với dự đoán từ lý thuyết ở Chương 2 và phần phân tích kỹ thuật.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Kết quả RQ1: Chi phí chờ flush log khi COMMIT (thí nghiệm A)}\label{sec-expA}
+
+Thí nghiệm A trả lời câu hỏi: đòi hỏi ``COMMIT xong là dữ liệu đã xuống đĩa'' làm giảm thông lượng và tăng độ trễ bao nhiêu, và vì sao khoảng cách đó thay đổi theo số client. Chỉ thay đổi tham số flush log (PostgreSQL \texttt{synchronous\_\allowbreak{}commit} bật hoặc tắt; InnoDB \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit} bằng 1, 2 hoặc 0), giữ nguyên Full-Page Writes và doublewrite, tắt binlog. Thí nghiệm gồm 45 lần chạy (PostgreSQL 18 lần, MySQL 27 lần), mỗi lần 300 giây đo sau 60 giây làm nóng, ở 1, 8 và 32 client, 3 lần lặp mỗi ô. Tổng cộng đã đo 61.489.705 giao dịch.
+
+Kết quả tóm tắt: ở cấu hình bền vững, TPS thấp hơn cấu hình mềm từ 3,7 đến 18,2 lần với PostgreSQL (\texttt{off}) và từ 2,8 đến 11,7 lần với MySQL (\texttt{=0}). Ở 1 client, TPS gần bằng trần fsync của ổ đĩa. Khi tăng số client, group commit làm số giao dịch mỗi lần fsync tăng lên nên TPS tăng, nhưng ở 32 client hiệu năng bắt đầu bị giới hạn bởi tranh chấp khóa chứ không còn chỉ bởi fsync.
+
+Quy trình đo của thí nghiệm A được mô tả ở mục~\ref{sec-quy-trinh-ab}. Cả 45 lần chạy đều có bất biến $A = T = B = H$ đúng (tổng số dư tài khoản, teller, chi nhánh và lịch sử đều bằng nhau), và số giao dịch lỗi bị bỏ qua (\texttt{ignored errors}) bằng 0 trên toàn bộ 61,5 triệu giao dịch. Nghĩa là mọi giao dịch sysbench báo thành công đều được ghi nhận nhất quán, kể cả ở cấu hình \texttt{off} và \texttt{=0}. Bảng~\ref{tab-a} tổng hợp kết quả đo.
+
+{\renewcommand{\arraystretch}{1.22}\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{xltabular}{\linewidth}{c c c c c c c c}
+\caption[{Kết quả thí nghiệm A: giá trị trung bình của 3 lần chạy (\texttt{results/\allowbreak{}A\_\allowbreak{}summary.csv}).}]{Kết quả thí nghiệm A: giá trị trung bình của 3 lần chạy (\texttt{results/\allowbreak{}A\_\allowbreak{}summary.csv}). CV là hệ số biến thiên của TPS giữa 3 lần.}\label{tab-a} \\
+\toprule
+\textbf{Cấu hình} & \textbf{Clients} & \textbf{TPS} & \textbf{CV} & \textbf{p50 (ms)} & \textbf{p95 (ms)} & \textbf{p99 (ms)} & \textbf{fsync mỗi giao dịch} \\
+\midrule
+\endfirsthead
+\multicolumn{8}{l}{\textit{(tiếp theo)}} \\
+\toprule
+\textbf{Cấu hình} & \textbf{Clients} & \textbf{TPS} & \textbf{CV} & \textbf{p50 (ms)} & \textbf{p95 (ms)} & \textbf{p99 (ms)} & \textbf{fsync mỗi giao dịch} \\
+\midrule
+\endhead
+\bottomrule
+\endlastfoot
+PG \texttt{on} & 1 & 389 & 12,3\% & 2,35 & 2,7 & 8,9 & 1,000 \\
+PG \texttt{on} & 8 & 1.149 & 4,4\% & 4,82 & 18,5 & 47,2 & 0,270 \\
+PG \texttt{on} & 32 & 3.441 & 1,7\% & 4,94 & 20,0 & 79,1 & 0,090 \\
+PG \texttt{off} & 1 & 5.217 & 13,5\% & 0,18 & 0,3 & 0,3 & 0,001 \\
+PG \texttt{off} & 8 & 20.930 & 1,3\% & 0,35 & 0,4 & 0,5 & 0,001 \\
+PG \texttt{off} & 32 & 12.773 & 0,5\% & 1,19 & 1,9 & 52,9 & 0,001 \\
+MySQL \texttt{=1} & 1 & 214 & 13,0\% & 2,90 & 10,5 & 35,6 & 1,391 \\
+MySQL \texttt{=1} & 8 & 735 & 9,6\% & 7,00 & 27,1 & 76,0 & 0,251 \\
+MySQL \texttt{=1} & 32 & 1.760 & 23,5\% & 7,57 & 49,7 & 178,4 & 0,064 \\
+MySQL \texttt{=2} & 1 & 2.420 & 7,0\% & 0,16 & 0,3 & 0,4 & 0,002 \\
+MySQL \texttt{=2} & 8 & 3.607 & 16,7\% & 0,52 & 0,6 & 22,4 & 0,002 \\
+MySQL \texttt{=2} & 32 & 3.728 & 4,4\% & 1,33 & 33,4 & 197,1 & 0,002 \\
+MySQL \texttt{=0} & 1 & 2.511 & 3,4\% & 0,15 & 0,2 & 0,3 & 0,002 \\
+MySQL \texttt{=0} & 8 & 4.539 & 5,0\% & 0,52 & 0,6 & 7,6 & 0,002 \\
+MySQL \texttt{=0} & 32 & 4.893 & 3,7\% & 1,20 & 2,1 & 182,2 & 0,001 \\
+\end{xltabular}}
+
+Số fsync mỗi giao dịch cho thấy hai nhóm cấu hình khác hẳn nhau. Với cấu hình bền vững ở 1 client, PostgreSQL gần như đúng 1 fsync cho mỗi giao dịch; với \texttt{off}, \texttt{=0} và \texttt{=2}, số này gần 0 (từ 0,000 đến 0,002) vì log chỉ được flush định kỳ. Đây là cơ sở để phân tích hiệu quả group commit ở Bảng~\ref{tab-group-commit}.
+
+\begin{table}[!htb]
+\centering
+\caption[{Hiệu quả group commit ở cấu hình bền vững.}]{Hiệu quả group commit ở cấu hình bền vững. ``fsync mỗi giây'' bằng TPS nhân số fsync mỗi giao dịch. Trần fsync lấy từ \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync} (Chương~\ref{sec-pp}): 424 thao tác/giây với \texttt{fdatasync} (dùng cho PostgreSQL) và 210 thao tác/giây với \texttt{fsync} (dùng cho MySQL).}\label{tab-group-commit}
+\renewcommand{\arraystretch}{1.22}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\linewidth}{c c c c >{\hsize=1.000\hsize\centering\arraybackslash}X >{\hsize=1.000\hsize\centering\arraybackslash}X}
+\toprule
+\textbf{Cấu hình} & \textbf{Clients} & \textbf{fsync mỗi giây} & \textbf{Giao dịch mỗi fsync} & \textbf{Nhóm lấp đầy so với số client} & \textbf{So với trần fsync của ổ đĩa} \\
+\midrule
+PG \texttt{on} & 1 & 389 & 1,0 & 100\% & 92\% \\
+PG \texttt{on} & 8 & 310 & 3,7 & 46\% & 73\% \\
+PG \texttt{on} & 32 & 308 & 11,2 & 35\% & 73\% \\
+MySQL \texttt{=1} & 1 & 298 & 0,7 & 72\% & 142\% \\
+MySQL \texttt{=1} & 8 & 185 & 4,0 & 50\% & 88\% \\
+MySQL \texttt{=1} & 32 & 112 & 15,7 & 49\% & 53\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Đối chiếu với kết quả dự kiến}
+
+Từ lý thuyết ở mục~\ref{sec-co-che}, nhóm rút ra tám dự đoán trước khi đo. Năm dự đoán khớp với kết quả: ở 1 client TPS của cấu hình bền vững xấp xỉ tốc độ fsync của ổ; số fsync mỗi giao dịch giảm khi tăng client (group commit); cấu hình mềm cao hơn cấu hình bền vững nhiều lần; InnoDB \texttt{=2} gần \texttt{=0} ở tải thấp và đều cao hơn \texttt{=1}; cấu hình mềm gần như không có fsync mỗi giao dịch. Bảng~\ref{tab-doi-chieu-a} chỉ liệt kê ba dự đoán chưa khớp hoàn toàn, được phân tích ở ý 1 và ý 6 ngay sau.
+
+\begin{table}[!htb]
+\centering
+\caption{Các dự đoán chưa khớp hoàn toàn với kết quả thí nghiệm A.}\label{tab-doi-chieu-a}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{>{\hsize=0.962\hsize\raggedright\arraybackslash}X >{\hsize=1.269\hsize\raggedright\arraybackslash}X >{\hsize=0.769\hsize\centering\arraybackslash}X}
+\toprule
+\textbf{Dự kiến theo lý thuyết} & \textbf{Kết quả đo} & \textbf{Đánh giá} \\
+\midrule
+Khoảng cách thu hẹp khi tăng số client & Thu hẹp ở 32 client (PostgreSQL còn 3,7 lần, MySQL còn 2,8 lần), nhưng với PostgreSQL khoảng cách ở 8 client (18,2 lần) lớn hơn ở 1 client (13,4 lần) & Khớp một phần \\
+TPS tăng theo số client ở mọi cấu hình & PostgreSQL \texttt{off} giảm từ 20.930 (8 client) xuống 12.773 (32 client); các cấu hình khác tăng & Không khớp (ý 6) \\
+Mỗi giao dịch của MySQL có khoảng 1 fsync khi \texttt{=1} & 1,391 fsync mỗi giao dịch ở 1 client, lớn hơn 1 & Không khớp, chưa giải thích hết (ý 1) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Phân tích kỹ thuật RQ1}
+
+\textbf{1. Với 1 client, TPS bị chặn đúng bằng tốc độ fsync của ổ đĩa.} Với PostgreSQL \texttt{on}, mỗi giao dịch dùng đúng 1,000 lần fsync. Hai trong ba lần chạy cho kết quả rất ổn định (417,1 và 416,5 TPS), bằng 98\% trần 424 thao tác/giây của \texttt{fdatasync}. Độ trễ p50 là 2,35 ms, trùng với thời gian một lần \texttt{fdatasync} (1/424 giây, khoảng 2,36 ms): gần như toàn bộ thời gian của giao dịch là chờ ổ đĩa. Với MySQL \texttt{=1}, TPS ổn định ở khoảng 198 (hai trong ba lần, lần còn lại đạt 246), gần trần 210 thao tác/giây của \texttt{fsync}, và độ trễ trung bình của hai lần ổn định là khoảng 5,0 ms (5,12 và 4,97 ms), đúng bằng 1/198 giây. Điểm chưa giải thích được là MySQL có 1,391 fsync mỗi giao dịch, tức 298 fsync mỗi giây, vượt trần 210 đo bằng \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync}. Có thể bộ đếm của InnoDB cộng cả các lần fsync ngoài redo log, hoặc InnoDB dùng \texttt{fdatasync} ở một số thao tác, nhưng nhóm chưa kiểm chứng, nên báo cáo không kết luận.
+
+\textbf{2. Group commit làm tăng TPS nhưng không làm tăng số fsync mỗi giây.} Ở PostgreSQL \texttt{on}, số fsync mỗi giây là 389, 310 và 308 khi số client là 1, 8 và 32: gần như không đổi từ 8 lên 32 client, và đạt khoảng 73\% trần của ổ đĩa. TPS vẫn tăng từ 1.149 lên 3.441 vì mỗi lần fsync phục vụ trung bình 3,7 giao dịch ở 8 client và 11,2 giao dịch ở 32 client. Nhóm không bao giờ đầy: chỉ bằng 46\% số client ở 8 client và 35\% ở 32 client, nhiều khả năng vì các giao dịch đến không đồng bộ và mỗi giao dịch còn nhiều thao tác khác ngoài COMMIT. Với MySQL \texttt{=1}, số giao dịch mỗi fsync tăng từ 4,0 (8 client) lên 15,7 (32 client), nhưng số fsync mỗi giây lại giảm từ 185 xuống 112, chỉ còn khoảng một nửa trần. Nghĩa là ở 32 client MySQL không còn bị chặn bởi fsync mà bởi yếu tố khác (ý 6).
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.72\linewidth]{H5_fsync_per_txn.png}
+\caption{Số lần fsync log trên mỗi giao dịch theo số client: group commit làm số fsync mỗi giao dịch giảm mạnh.}\label{fig-h5}
+\end{figure}
+
+\textbf{3. Cái giá của durability: bao nhiêu lần, và thay đổi theo số client.} Bảng sau là tỉ lệ TPS giữa cấu hình mềm và cấu hình bền vững.
+
+\begin{table}[!htb]
+\centering
+\caption{Tỉ lệ TPS giữa cấu hình mềm và cấu hình bền vững.}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabular}{c c c c}
+\toprule
+\textbf{So sánh} & \textbf{1 client} & \textbf{8 client} & \textbf{32 client} \\
+\midrule
+PG \texttt{off} / \texttt{on} & 13,4$\times$ & 18,2$\times$ & 3,7$\times$ \\
+MySQL \texttt{=0} / \texttt{=1} & 11,7$\times$ & 6,2$\times$ & 2,8$\times$ \\
+MySQL \texttt{=2} / \texttt{=1} & 11,3$\times$ & 4,9$\times$ & 2,1$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Khoảng cách lớn nhất ở tải thấp đến trung bình rồi thu hẹp ở 32 client, vì group commit đã chia nhỏ chi phí fsync cho nhiều giao dịch. Riêng PostgreSQL có khoảng cách ở 8 client lớn hơn ở 1 client, vì \texttt{off} đạt đỉnh 20.930 TPS ở 8 client trong khi \texttt{on} mới đạt 1.149 TPS.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.96\linewidth]{H3_tps_vs_clients.png}
+\caption[{Thông lượng (TPS) theo cấu hình flush log và số client.}]{Thông lượng (TPS) theo cấu hình flush log và số client (trung bình $\pm$ độ lệch chuẩn; lưu ý: thang trục Y của hai biểu đồ khác nhau, PostgreSQL tới 20.000 còn MySQL tới 5.000).}\label{fig-h3}
+\end{figure}
+
+\textbf{4. Độ trễ: cấu hình bền vững chậm hơn mười mấy lần ở tải thấp.} Độ trễ p50 của PostgreSQL \texttt{on} là 2,35, 4,82 và 4,94 ms ở 1, 8 và 32 client, so với 0,18, 0,35 và 1,19 ms khi \texttt{off}: chậm hơn 13,1 lần, 13,8 lần và 4,2 lần. Với \texttt{on}, p50 ở 8 và 32 client xấp xỉ gấp đôi thời gian một lần fsync (2 $\times$ 2,36 = 4,72 ms). Điều này gợi ý một giao dịch đến đúng lúc lần fsync đang chạy phải chờ lần đó xong rồi chờ thêm lần fsync của nhóm mình, nhưng nhóm chưa đo trực tiếp. Đuôi độ trễ của MySQL \texttt{=1} dài hơn nhiều: p95 từ 10 đến 50 ms và p99 có lần lên 263 ms ở 32 client, trong khi p50 chỉ 2,9 đến 7,6 ms.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.82\linewidth]{H4_latency.png}
+\caption{Độ trễ p50, p95, p99 theo cấu hình flush log.}\label{fig-h4}
+\end{figure}
+
+\textbf{5. MySQL \texttt{=2} nằm giữa \texttt{=1} và \texttt{=0}, và khoảng cách với \texttt{=0} rộng ra khi tăng tải.} Ở 1 client, \texttt{=2} đạt 2.420 TPS, gần \texttt{=0} (2.511) và cao hơn \texttt{=1} khoảng 11 lần, vì cả hai không chờ fsync. Ở 8 và 32 client, \texttt{=2} thấp hơn \texttt{=0} (3.607 so với 4.539, và 3.728 so với 4.893), nhiều khả năng vì mỗi COMMIT của \texttt{=2} vẫn phải gọi \texttt{write()} đẩy log sang page cache, còn \texttt{=0} chỉ ghi định kỳ. Một quan sát chưa giải thích được: byte log mỗi giao dịch của \texttt{=2} ở 8 và 32 client là 3.900 đến 5.000 byte, cao hơn nhiều so với 1.140 byte ở 1 client và 650 byte của \texttt{=0}. Giả thuyết là InnoDB ghi log theo khối 512 byte nên các lần ghi nhỏ và dày bị làm tròn lên, nhưng giả thuyết này chưa được kiểm chứng.
+
+\textbf{6. Ở 32 client, hiệu năng bị giới hạn bởi tranh chấp khóa chứ không chỉ bởi fsync.} PostgreSQL \texttt{off} đạt 20.930 TPS ở 8 client nhưng chỉ 12.773 TPS ở 32 client, đồng thời p99 tăng từ 0,5 ms lên 52,9 ms, trong khi p95 chỉ 1,9 ms (nghĩa là chỉ 1\% giao dịch cuối bị chậm hẳn). Nhiều khả năng nguyên nhân là tranh chấp khóa dòng trên bảng \texttt{pgbench\_\allowbreak{}branches} chỉ có 50 dòng (scale 50): 32 client cùng cập nhật 50 dòng, nên các giao dịch cùng chi nhánh phải xếp hàng. Với MySQL, p99 ở 32 client đều quanh 180 đến 200 ms ở cả ba cấu hình (182 ms với \texttt{=0}, 178 ms với \texttt{=1}, 197 ms với \texttt{=2}), kể cả khi gần như không còn fsync, và TPS của \texttt{=0} chỉ tăng thêm 8\% khi từ 8 lên 32 client (4.539 lên 4.893). Cả hai quan sát cùng gợi ý một điểm nghẽn không liên quan đến flush log. Giá trị p99 giống hệt nhau ở ba lần chạy của PostgreSQL \texttt{off} (52,9 ms) nhiều khả năng do sysbench báo percentile theo các nhóm (bucket) của histogram.
+
+\textbf{7. So sánh hai hệ, và phần chênh không đến từ flush.} Ở cấu hình bền vững, PostgreSQL \texttt{on} đạt 389, 1.149 và 3.441 TPS, cao hơn MySQL \texttt{=1} (214, 735 và 1.760 TPS) lần lượt 1,8 lần, 1,6 lần và 2,0 lần. Ở 1 client, tỉ lệ 1,8 lần gần với tỉ lệ trần fsync của hai hệ (424 so với 210, khoảng 2,0 lần), phù hợp với giả thuyết PostgreSQL dùng \texttt{fdatasync} còn InnoDB dùng \texttt{fsync} mặc định. Tuy nhiên ở cấu hình mềm, PostgreSQL \texttt{off} vẫn hơn MySQL \texttt{=0} (5.217 so với 2.511 ở 1 client, 20.930 so với 4.539 ở 8 client), tức khoảng cách này không thể giải thích bằng flush log mà đến từ các khác biệt khác của hai engine. Vì vậy, trong điều kiện đo của nhóm (một máy, binlog MySQL tắt, ổ SSD gắn qua USB), chỉ nên so sánh hai hệ theo tỉ lệ giữa cấu hình mềm và cấu hình bền vững của từng hệ, không so TPS tuyệt đối.
+
+\textbf{8. Đánh đổi giữa hiệu năng (thí nghiệm A) và dữ liệu mất (thí nghiệm C).} Đặt TPS ở 8 client cạnh lượng dữ liệu mất ở thí nghiệm C (Bảng~\ref{tab-c}): PostgreSQL \texttt{off} nhanh gấp 18,2 lần và mất tối đa 197 ms khi hệ điều hành sập; InnoDB \texttt{=0} nhanh gấp 6,2 lần nhưng mất tới 630 ms; InnoDB \texttt{=2} nhanh gấp 4,9 lần, không mất gì khi chỉ tiến trình sập nhưng mất tới 552 ms khi hệ điều hành sập. Như vậy nếu ứng dụng chấp nhận mất vài trăm mili giây dữ liệu cuối khi máy sập, PostgreSQL \texttt{off} là lựa chọn rẻ nhất về hiệu năng; khung lựa chọn đầy đủ theo loại ứng dụng ở Bảng~\ref{tab-khuyen-nghi}.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Độ tin cậy của số liệu}
+
+Hệ số biến thiên trên 10\% xuất hiện ở năm ô: MySQL \texttt{=1} ở 32 client (CV 23,5\%; ba lần 1.710, 1.373, 2.195 TPS), MySQL \texttt{=2} ở 8 client (16,7\%; 4.257, 3.497, 3.067), PostgreSQL \texttt{off} ở 1 client (13,5\%; 4.937, 4.697, 6.015), MySQL \texttt{=1} ở 1 client (13,0\%; 246, 195, 201) và PostgreSQL \texttt{on} ở 1 client (12,3\%; 417, 416, 334). Phần lớn độ biến thiên ở 1 client đến từ một lần chạy lệch: PostgreSQL \texttt{on} có hai lần 417 và một lần 334 (lần này p99 là 20,7 ms trong khi hai lần kia chỉ 2,9 ms), MySQL \texttt{=1} có một lần 246 và hai lần quanh 198. Nên các nhận xét ở ý 1 phần phân tích dựa vào các lần chạy ổn định. MySQL \texttt{=2} ở 8 client giảm dần theo thứ tự chạy (4.257, 3.497, 3.067), nguyên nhân chưa xác định. MySQL \texttt{=1} ở 32 client biến thiên mạnh nhất (CV 23,5\%), phù hợp với việc ô này bị tranh chấp, nên con số 1.760 TPS chỉ mang tính tham khảo.
+
+Ngoài ra, hai quan sát của thí nghiệm A chưa được giải thích đầy đủ: số fsync mỗi giao dịch lớn hơn 1 của MySQL \texttt{=1} và byte log mỗi giao dịch cao của \texttt{=2} (ý 1 và ý 5 phần phân tích). Vì dữ liệu không được đưa về ban đầu giữa các lần chạy trong một loạt, ảnh hưởng của bảng lịch sử tích lũy lên TPS cũng chưa được đánh giá, dù bất biến vẫn đúng ở cả 45 lần chạy. Các giới hạn chung của thực nghiệm (phần cứng, số lần lặp, workload) được trình bày tập trung ở mục~\ref{sec-gioi-han}.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Kết quả RQ2: Chi phí bảo vệ trang (thí nghiệm B)}\label{sec-expB}
+
+Thí nghiệm B trả lời câu hỏi: cơ chế chống rách trang tốn bao nhiêu, và chi phí đó nằm ở đâu trong mỗi hệ. Chỉ thay đổi tham số bảo vệ trang: PostgreSQL \texttt{full\_\allowbreak{}page\_\allowbreak{}writes} bật hoặc tắt, InnoDB \texttt{innodb\_\allowbreak{}doublewrite} ON hoặc OFF. Flush log luôn ở mức bền vững (\texttt{synchronous\_\allowbreak{}commit = on}, \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit = 1}), để tách riêng chi phí này khỏi thí nghiệm A. Thí nghiệm gồm 12 lần chạy: 2 cấu hình mỗi hệ, 3 lần lặp, 8 client, 60 giây làm nóng và 300 giây đo.
+
+Kết quả tóm tắt: chi phí nằm ở hai vị trí khác nhau. PostgreSQL trả bằng WAL: bật \texttt{full\_\allowbreak{}page\_\allowbreak{}writes} làm WAL mỗi giao dịch tăng 5,7 lần, trong đó 82\% là ảnh trang đầy đủ (đo trong cửa sổ 300 giây bắt đầu ngay sau \texttt{CHECKPOINT} thủ công, với \texttt{checkpoint\_\allowbreak{}timeout = 5min}; tỉ lệ này thay đổi theo độ dài cửa sổ đo và tần suất checkpoint). InnoDB trả bằng ghi trang dữ liệu: doublewrite làm mỗi trang flush bị ghi hai lần, tăng ghi đĩa mỗi giao dịch khoảng 1,8 lần, còn redo log không đổi. Ở 8 client, độ biến thiên TPS đủ lớn để chưa phân biệt được tác động lên thông lượng.
+
+Lưu ý: \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = off} và \texttt{innodb\_\allowbreak{}doublewrite = OFF} chỉ được dùng để đo chi phí. Trên hệ thống thật, tắt chúng có thể làm hỏng dữ liệu không phục hồi được khi hệ điều hành sập hoặc mất điện.
+
+Quy trình đo của thí nghiệm B được mô tả ở mục~\ref{sec-quy-trinh-ab}. Cả 12 lần chạy đều có bất biến $A = T = B = H$ đúng và 0 lỗi; hàm kiểm tra bất biến đã được kiểm chứng trên MySQL theo cả hai chiều trước khi chạy (mục~\ref{sec-kiem-chung}). Bảng~\ref{tab-b} tổng hợp kết quả đo.
+
+\begin{table}[!htb]
+\centering
+\caption[{Kết quả thí nghiệm B ở 8 client, trung bình 3 lần chạy (\texttt{results/\allowbreak{}B\_\allowbreak{}summary.csv}).}]{Kết quả thí nghiệm B ở 8 client, trung bình 3 lần chạy (\texttt{results/\allowbreak{}B\_\allowbreak{}summary.csv}). CV là hệ số biến thiên của TPS giữa 3 lần. ``Log'' là WAL của PostgreSQL hoặc redo log của InnoDB. ``Bảo vệ'' là dung lượng FPI trong WAL (PostgreSQL) hoặc lượng ghi qua doublewrite (MySQL). ``Ghi đĩa'' là tổng lượng ghi đo bằng \texttt{iostat} (gồm log, doublewrite, trang dữ liệu và metadata hệ tệp) chia cho số giao dịch. p50 của hai cấu hình trùng nhau do sysbench báo percentile theo các nhóm của histogram.}\label{tab-b}
+\renewcommand{\arraystretch}{1.22}\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\linewidth}{L{2.25cm} C{1.65cm} C{0.90cm} C{0.90cm} C{0.90cm} >{\hsize=0.882\hsize\centering\arraybackslash}X >{\hsize=1.235\hsize\centering\arraybackslash}X >{\hsize=0.882\hsize\centering\arraybackslash}X}
+\toprule
+\textbf{Cấu hình} & \textbf{TPS (CV)} & \textbf{p50 (ms)} & \textbf{p95 (ms)} & \textbf{p99 (ms)} & \textbf{Log mỗi giao dịch (B)} & \textbf{Bảo vệ mỗi giao dịch (B)} & \textbf{Ghi đĩa mỗi giao dịch (B)} \\
+\midrule
+PG \texttt{fpw = on} & 1.294 (17,0\%) & 4,82 & 9,74 & 33,8 & 2.280,5 & 1.871,4 (FPI) & 5.882,6 \\
+PG \texttt{fpw = off} & 1.170 (4,0\%) & 4,82 & 10,44 & 46,4 & 401,7 & 0 & 3.998,4 \\
+MySQL \texttt{dblwr = ON} & 703 (20,2\%) & 6,91 & 23,83 & 72,3 & 1.068,6 & 10.945,0 (doublewrite) & 24.749,0 \\
+MySQL \texttt{dblwr = OFF} & 884 (17,1\%) & 6,91 & 14,50 & 63,1 & 1.071,4 & 0 & 13.723,6 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Đối chiếu với kết quả dự kiến}
+
+Từ lý thuyết về bảo vệ trang ở mục~\ref{sec-bao-ve-trang}, nhóm rút ra tám dự đoán trước khi đo. Bốn dự đoán khớp với kết quả: bật \texttt{full\_\allowbreak{}page\_\allowbreak{}writes} làm WAL mỗi giao dịch tăng mạnh (402 lên 2.281 byte, 5,7 lần) với FPI chiếm 82\%; tỉ lệ FPI cao do 5 triệu tài khoản cập nhật ngẫu nhiên (WAL mỗi lần chạy khoảng 874 MB so với 141 MB); doublewrite làm mỗi trang flush bị ghi hai lần (10.945 byte qua doublewrite so với 10.948 byte trang dữ liệu); redo log của InnoDB không đổi (1.069 và 1.071 byte). Bảng~\ref{tab-doi-chieu-b} liệt kê bốn dự đoán còn lại.
+
+\begin{table}[!htb]
+\centering
+\caption{Các dự đoán chưa khớp hoàn toàn với kết quả thí nghiệm B.}\label{tab-doi-chieu-b}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{>{\hsize=0.962\hsize\raggedright\arraybackslash}X >{\hsize=1.269\hsize\raggedright\arraybackslash}X >{\hsize=0.769\hsize\centering\arraybackslash}X}
+\toprule
+\textbf{Dự kiến trước khi đo} & \textbf{Kết quả đo} & \textbf{Đánh giá} \\
+\midrule
+FPI tập trung ngay sau checkpoint rồi giảm & Lần r1: 8 đến 14 MB/giây trong khoảng 30 giây đầu, về khoảng 0,6 MB/giây; r2 và r3 đỉnh thấp hơn (khoảng 5 MB/giây). Cả ba lần đều tăng lại sau checkpoint định kỳ (Hình~\ref{fig-h7}) & Khớp một phần \\
+Chi phí của InnoDB nhỏ nếu dữ liệu nằm gọn trong bộ đệm & Mỗi giao dịch flush khoảng 0,67 trang nên chi phí đáng kể & Không khớp \\
+TPS giảm khi bật bảo vệ trang & PostgreSQL không phân biệt được (1.294 so với 1.170); InnoDB bật doublewrite thấp hơn khoảng 20\% (703 so với 884) nhưng các lần chạy chồng lấn & Chưa kết luận được \\
+Checkpoint dày làm WAL phình hơn & Chưa chạy thí nghiệm phụ thay đổi \texttt{checkpoint\_\allowbreak{}timeout}; chỉ có quan sát từ Hình~\ref{fig-h7} & Chưa kiểm chứng \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Phân tích kỹ thuật RQ2}
+
+\textbf{1. PostgreSQL: chi phí nằm trong WAL, và gần như toàn bộ là ảnh trang đầy đủ.} Khi bật \texttt{full\_\allowbreak{}page\_\allowbreak{}writes}, mỗi giao dịch sinh 2.281 byte WAL so với 402 byte khi tắt, gấp khoảng 5,7 lần. Tỉ lệ này gắn với điều kiện đo: cửa sổ 300 giây bắt đầu ngay sau \texttt{CHECKPOINT} thủ công và chứa thêm một checkpoint định kỳ (\texttt{checkpoint\_\allowbreak{}timeout = 5min}, ý 3); cửa sổ dài hơn hoặc checkpoint thưa hơn sẽ cho tỉ lệ thấp hơn. Phần bản ghi thường gần như không đổi (408 và 402 byte); phần tăng thêm là 1.871 byte FPI, chiếm 82\% WAL. Tổng lượng ghi đĩa đo độc lập bằng \texttt{iostat} tăng từ 3.998,4 lên 5.882,6 byte mỗi giao dịch (tăng 47,1\%); phần chênh 1.884 byte khớp với phần FPI 1.871 byte. Nghĩa là số đo trong DBMS và số đo từ hệ điều hành xác nhận lẫn nhau. Tổng ghi đĩa chỉ tăng khoảng 1,5 lần trong khi WAL tăng 5,7 lần, vì tổng ghi đĩa gồm cả trang dữ liệu do checkpoint và background writer ghi xuống (khoảng 3,6 KB mỗi giao dịch, gần như không đổi giữa hai cấu hình); phần ảnh trang chỉ cộng thêm vào phần cố định này. Thanh sai số của số đo \texttt{iostat} rộng do dao động của ổ gắn qua USB, nên chỉ nên đọc chênh lệch trung bình. Số liệu cũng khớp với thí nghiệm A: ở 8 client, PostgreSQL \texttt{on} có 2.406 byte log mỗi giao dịch (thí nghiệm A, \texttt{results/\allowbreak{}A\_\allowbreak{}summary.csv}), gần với 2.281 byte ở đây. Điều này cũng giải thích sự biến động byte log mỗi giao dịch của PostgreSQL giữa các ô ở thí nghiệm A.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.90\linewidth]{H6_page_protection_cost.png}
+\caption[{Lượng ghi trên mỗi giao dịch khi bật và tắt bảo vệ trang.}]{Lượng ghi trên mỗi giao dịch khi bật và tắt bảo vệ trang. Chi phí của PostgreSQL nằm trong WAL, chi phí của InnoDB nằm ở ghi trang dữ liệu.}\label{fig-h6}
+\end{figure}
+
+\textbf{2. Phân loại WAL cho biết FPI đến từ đâu.} Kết quả \texttt{pg\_\allowbreak{}waldump} cho thấy tổng WAL mỗi lần chạy khoảng 874 MB khi bật và 141 MB khi tắt, với FPI chiếm 82\% khi bật. Trong phần FPI, nguồn lớn nhất là \texttt{Heap/\allowbreak{}HOT\_\allowbreak{}UPDATE} (khoảng 47\%) và \texttt{Heap2/\allowbreak{}PRUNE} (khoảng 33\%), tức bản ghi cập nhật dòng tài khoản và thao tác dọn dẹp trang; kế đến là \texttt{XLOG/\allowbreak{}FPI\_\allowbreak{}FOR\_\allowbreak{}HINT} (khoảng 8\%). Loại bản ghi này xuất hiện vì cụm được khởi tạo với \texttt{-{}-{}data-{}checksums}: khi đó mọi cập nhật hint bits trên trang sau checkpoint cũng phải ghi ảnh trang đầy đủ. Tổng dung lượng \texttt{XLOG/\allowbreak{}FPI\_\allowbreak{}FOR\_\allowbreak{}HINT} trong một lần chạy 300 giây khi bật \texttt{full\_\allowbreak{}page\_\allowbreak{}writes} dao động từ 4,87 MB (lần r1) đến 87,15 MB (lần r3), trong khi khi tắt chỉ 0,21 đến 0,81 MB. Như vậy bật checksum dữ liệu làm khuếch đại thêm lượng WAL khi kết hợp với \texttt{full\_\allowbreak{}page\_\allowbreak{}writes}. Nguyên nhân gốc là dữ liệu có 5 triệu tài khoản và mỗi giao dịch cập nhật một tài khoản ngẫu nhiên, nên hầu như mỗi giao dịch chạm một trang chưa được sửa kể từ checkpoint và phải kèm ảnh 8 KB.
+
+\textbf{3. Chi phí tập trung ngay sau checkpoint.} Hình~\ref{fig-h7} vẽ lần chạy r1 của mỗi cấu hình. Khi bật \texttt{full\_\allowbreak{}page\_\allowbreak{}writes}, WAL sinh ra ở mức 8 đến 14 MB/giây trong khoảng 30 giây đầu của giai đoạn đo (tức 60 đến 90 giây sau \texttt{CHECKPOINT} thủ công, vì 60 giây đầu là làm nóng không đo), rồi giảm xuống khoảng 0,6 MB/giây từ giây thứ 50, bằng mức khi tắt. Lúc này phần lớn trang đã có ảnh trong chu kỳ checkpoint nên không cần ghi lại. Hai lần chạy còn lại (r2, r3) không có đỉnh cao như vậy: tốc độ cao nhất chỉ khoảng 5 MB/giây rồi giảm dần xuống khoảng 1 đến 2 MB/giây trong vài trăm giây, kèm vài đoạn thấp 0,1 đến 0,2 MB/giây, nên thời điểm FPI giảm hẳn khác nhau giữa các lần chạy. Cả ba lần đều có chung một điểm: đến thời điểm checkpoint định kỳ (\texttt{checkpoint\_\allowbreak{}timeout = 5min}, tức khoảng 240 giây sau khi bắt đầu đo) tốc độ WAL lại tăng lên khoảng 10 MB/giây. Chu kỳ lặp lại này cho thấy FPI chỉ được ghi ở lần sửa đầu tiên của trang sau mỗi checkpoint. Như vậy lượng FPI phụ thuộc vào tần suất checkpoint: checkpoint càng dày thì WAL càng phình, nhưng thời gian phục hồi (RTO) càng ngắn (mục~\ref{sec-checkpoint} và mục~\ref{sec-expC}). Nhóm chưa chạy thí nghiệm phụ thay đổi \texttt{checkpoint\_\allowbreak{}timeout}, nên nhận định này dựa trên Hình~\ref{fig-h7} và lý thuyết, chưa được kiểm chứng trực tiếp.
+
+\begin{figure}[!htb]
+\centering
+\begin{minipage}[b]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{H8_wal_composition.png}
+\caption{Thành phần WAL theo \texttt{pg\_\allowbreak{}waldump}: ảnh trang đầy đủ (FPI) chiếm 82\% khi \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = on}.}\label{fig-h8}
+\end{minipage}
+\hfill
+\begin{minipage}[b]{0.49\textwidth}
+\centering
+\includegraphics[width=\linewidth]{H7_wal_rate.png}
+\caption{Tốc độ sinh WAL theo thời gian (lần chạy r1 của mỗi cấu hình): đỉnh sau mỗi checkpoint khi \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = on}.}\label{fig-h7}
+\end{minipage}
+\end{figure}
+
+\textbf{4. TPS của PostgreSQL không phân biệt được hai cấu hình.} TPS là 1.294 khi bật và 1.170 khi tắt, nhưng độ biến thiên lớn (CV 17,0\% khi bật) và các lần chạy khi bật (1.547,5, 1.189,3 và 1.145,4) chồng lấn với khi tắt (1.197,9, 1.116,2, 1.196,8). Độ trễ p50 của hai cấu hình trùng nhau (4,82 ms). Cùng lúc WAL tăng 5,7 lần, số fsync mỗi giao dịch gần như không đổi (0,270 và 0,269). Điều này gợi ý ở 8 client nút thắt vẫn là chờ fsync lúc COMMIT, chứ không phải lượng byte WAL, vì WAL được ghi tuần tự. Kết luận này khớp với thí nghiệm A, nơi ở 8 client PostgreSQL \texttt{on} đã bị giới hạn bởi tốc độ fsync.
+
+\textbf{5. InnoDB: chi phí nằm ở ghi trang dữ liệu, redo log không đổi.} Redo log gần như không thay đổi giữa hai cấu hình (1.069 và 1.071 byte mỗi giao dịch). Với doublewrite ON, mỗi giao dịch ghi thêm khoảng 10.945 byte qua doublewrite (0,668 trang mỗi giao dịch, mỗi trang 16 KB), gần bằng lượng trang dữ liệu ghi thật (10.948 byte). Nghĩa là mỗi trang flush bị ghi hai lần. Điều này không nhân đôi số thao tác I/O ngẫu nhiên, vì doublewrite được ghi thành từng lô tuần tự lớn chỉ với một lần \texttt{fsync()} (mục~\ref{sec-bao-ve-trang}), nhưng vẫn làm tăng gấp đôi lượng byte ghi trang. Ghi đĩa thực tế tăng từ 13.724 lên 24.749 byte mỗi giao dịch, gấp khoảng 1,8 lần (hay giảm 44,5\% khi tắt doublewrite), và ba lần chạy của hai cấu hình tách rời nhau (22.351 đến 26.026 so với 12.967 đến 14.248 byte). Chi phí doublewrite tỉ lệ với số trang flush; ở workload này mỗi giao dịch cập nhật một trang ngẫu nhiên nên có khoảng 0,67 trang flush mỗi giao dịch, và chi phí không hề nhỏ.
+
+\textbf{6. TPS của InnoDB cho thấy xu hướng, chưa đủ kết luận.} Tắt doublewrite làm TPS tăng từ 703 lên 884 (tăng 25,8\%) và p99 giảm từ 72,3 xuống 63,1 ms; nói cách khác, bật doublewrite thấp hơn khoảng 20\%. Tuy nhiên độ biến thiên rất lớn (CV 17\% và 20\%) và khoảng giá trị hai cấu hình chồng nhau (917,2, 718,7, 1.016,0 so với 619,2, 622,1, 866,8), nên với 3 lần chạy chỉ có thể nói xu hướng phù hợp với việc ghi trang gấp đôi.
+
+\textbf{7. Chi phí ở hai vị trí khác nhau.} Chống rách trang tốn thêm khoảng 1,9 KB mỗi giao dịch trong WAL ở PostgreSQL, và khoảng 10,9 KB mỗi giao dịch ở ghi trang dữ liệu ở InnoDB. Số byte ở InnoDB lớn hơn nhiều, nhiều khả năng vì InnoDB ghi lại cả trang 16 KB mỗi lần flush, còn PostgreSQL chỉ chụp trang một lần sau mỗi checkpoint. So sánh tổng ghi đĩa thực tế mỗi giao dịch ở cấu hình bền vững (Hình~\ref{fig-h6}), InnoDB (24,7 KB) cao hơn khoảng 4,2 lần PostgreSQL (5,9 KB), do trang 16 KB lớn gấp đôi trang 8 KB và mọi trang bẩn đều ghi qua doublewrite. Hai con số không thể so trực tiếp thành ``hệ nào rẻ hơn'', vì đo ở hai vị trí khác nhau (log và trang dữ liệu), và PostgreSQL còn phụ thuộc vào tần suất checkpoint. Điều quan trọng là đúng như lý thuyết ở mục~\ref{sec-bao-ve-trang}: chi phí của PostgreSQL nằm trong log, còn chi phí của InnoDB nằm trong ghi trang. Điều này có hệ quả thực tế: PostgreSQL có thể giảm chi phí này bằng cách giảm tần suất checkpoint (đánh đổi bằng RTO dài hơn), còn InnoDB nên chú ý băng thông ghi trang dữ liệu.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Độ tin cậy của số liệu}
+
+TPS của từng lần chạy là: PostgreSQL \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = on} 1.547,5, 1.189,3 và 1.145,4 (CV 17,0\%); \texttt{off} 1.197,9, 1.116,2 và 1.196,8 (CV 4,0\%); MySQL \texttt{doublewrite = ON} 619,2, 622,1 và 866,8 (CV 20,2\%); \texttt{OFF} 917,2, 718,7 và 1.016,0 (CV 17,1\%). Ba trong bốn cấu hình có hệ số biến thiên từ 17\% đến 20\%, cao hơn thí nghiệm A. Nhóm cho rằng điều này phản ánh dao động hiệu năng của ổ SSD gắn ngoài qua USB 3 khi phải gánh đồng thời ghi trang và \texttt{fsync}. Lần chạy đầu tiên của PostgreSQL \texttt{on} (1.547,5 TPS) cao hơn hẳn hai lần sau, nên giá trị trung bình 1.294 bị kéo lên; vì vậy nhóm không kết luận về chiều của tác động lên TPS. Ngược lại, các chỉ số đếm byte (byte log, byte doublewrite, ghi đĩa mỗi giao dịch) ổn định hơn nhiều giữa các lần chạy, nên là phần đáng tin của thí nghiệm này.
+
+Riêng thí nghiệm B chỉ đo chi phí của bảo vệ trang, không đo lợi ích (số trang rách được cứu) vì không mô phỏng được ghi dở trang; lợi ích được giải thích bằng lý thuyết ở mục~\ref{sec-bao-ve-trang}. Các giới hạn chung (một mức tải, số lần lặp, chưa có thí nghiệm phụ về \texttt{checkpoint\_\allowbreak{}timeout}) được trình bày ở mục~\ref{sec-gioi-han}.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Kết quả RQ3: Mất dữ liệu, tính đúng và thời gian phục hồi (thí nghiệm C)}\label{sec-expC}
+
+Thí nghiệm C gồm 42 lần crash: 21 lần kill tiến trình DBMS trên máy đo và 21 lần ngắt nguồn máy ảo đang chạy DBMS. Trong toàn bộ thí nghiệm, công cụ bơm tải nhận được hơn 12 triệu xác nhận COMMIT, và mọi giao dịch đã xác nhận đều được đối soát với dữ liệu còn lại sau phục hồi. Bảng~\ref{tab-c} tổng hợp kết quả theo từng mức sự cố và cấu hình.
+
+\begin{table}[!htb]
+\centering
+\caption[{Kết quả 42 lần crash (\texttt{results/\allowbreak{}C\_\allowbreak{}summary.csv}).}]{Kết quả 42 lần crash (\texttt{results/\allowbreak{}C\_\allowbreak{}summary.csv}). ``Tiến trình'': kill tiến trình DBMS; ``HĐH'': ngắt nguồn máy ảo chạy DBMS. ``GD mất'': giao dịch đã được xác nhận COMMIT nhưng không còn sau phục hồi. RTO theo log và thời gian redo là trung vị, chỉ tính thời gian của DBMS (không gồm thời gian máy ảo khởi động).}\label{tab-c}
+\renewcommand{\arraystretch}{1.22}\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\linewidth}{l L{2.35cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Mức} & \textbf{Cấu hình} & \textbf{Số lần mất} & \textbf{Tổng GD mất} & \textbf{GD mất nhiều nhất / lần} & \textbf{RPO lớn nhất} & \textbf{RTO (log)} & \textbf{Thời gian redo} \\
+\midrule
+Tiến trình & PG \texttt{on} & 0 / 3 & 0 & 0 & 0 & 9,9 s & 0,61 s \\
+Tiến trình & PG \texttt{off} & 5 / 5 & 80 & 69 & 20 ms & 11,1 s & 1,21 s \\
+Tiến trình & MySQL \texttt{=1} & 0 / 3 & 0 & 0 & 0 & 18,1 s & 8,54 s \\
+Tiến trình & MySQL \texttt{=2} & 0 / 5 & 0 & 0 & 0 & 19,2 s & 9,02 s \\
+Tiến trình & MySQL \texttt{=0} & 4 / 5 & 118 & 108 & 19 ms & 18,5 s & 8,55 s \\
+HĐH & PG \texttt{on} & 0 / 3 & 0 & 0 & 0 & 8,7 s & 1,88 s \\
+HĐH & PG \texttt{off} & 5 / 5 & 2.687 & 897 & 197 ms & 10,6 s & 3,81 s \\
+HĐH & MySQL \texttt{=1} & 0 / 3 & 0 & 0 & 0 & 8,9 s & 1,40 s \\
+HĐH & MySQL \texttt{=2} & 5 / 5 & 4.926 & 2.674 & 552 ms & 11,6 s & 2,36 s \\
+HĐH & MySQL \texttt{=0} & 5 / 5 & 8.071 & 3.517 & 630 ms & 7,4 s & 2,45 s \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Tính đúng của dữ liệu sau phục hồi}
+
+Ở \textbf{cả 42 lần} crash, với \textbf{mọi} cấu hình:
+
+\begin{itemize}
+  \item bất biến $A = T = B = H$ luôn đúng;
+  \item không có giao dịch lạ (giao dịch có trong bảng mà công cụ chưa từng gửi);
+  \item số dòng của bảng lịch sử khớp với số \texttt{txn\_\allowbreak{}id} tìm thấy;
+  \item kiểm tra chỉ mục và checksum của PostgreSQL (\texttt{amcheck}) và \texttt{CHECK TABLE} của MySQL đều không phát hiện trang hỏng.
+\end{itemize}
+Nghĩa là cả hai hệ chỉ làm \textbf{mất trọn vẹn} một số giao dịch cuối, chưa lần nào để lại một giao dịch được áp dụng một phần, kể cả ở các cấu hình không bền vững. Kết quả này đúng như lý thuyết ở mục~\ref{sec-co-che}: phục hồi chỉ phát lại những giao dịch có bản ghi commit trong log bền vững, và phát lại đến một điểm nhất quán.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Đối chiếu với kết quả dự kiến}
+
+Từ sơ đồ bốn tầng ở mục~\ref{sec-dat-van-de} và chính sách flush của từng cấu hình (mục~\ref{sec-co-che}), nhóm dự đoán trước: hai cấu hình bền vững (PostgreSQL \texttt{on}, InnoDB \texttt{=1}) không mất ở cả hai mức sự cố; PostgreSQL \texttt{off} và InnoDB \texttt{=0} có thể mất ở cả hai mức; InnoDB \texttt{=2} không mất khi chỉ tiến trình sập (log đã nằm trong page cache) nhưng có thể mất khoảng 1 giây cuối khi hệ điều hành sập. Cả mười ô của Bảng~\ref{tab-c} đều khớp với dự đoán này: cấu hình bền vững 0 lần mất; PostgreSQL \texttt{off} mất ở 5/5 lần ở cả hai mức; InnoDB \texttt{=0} mất ở 4/5 lần khi kill tiến trình và 5/5 lần khi ngắt nguồn; InnoDB \texttt{=2} 0/5 khi kill tiến trình nhưng 5/5 khi ngắt nguồn.
+
+Hình~\ref{fig-h10} biểu diễn cột RPO lớn nhất của Bảng~\ref{tab-c} theo cấu hình và mức sự cố, đặt cạnh giới hạn lý thuyết của từng hệ. Bảng~\ref{tab-c-runs} trích bốn lần chạy tiêu biểu để thấy rõ quy mô của phép đối soát.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.88\linewidth]{H10_rpo.png}
+\caption{RPO lớn nhất (ms) và số giao dịch mất nhiều nhất trong một lần sự cố, theo cấu hình flush và mức sự cố (42 lần crash). Đường đứt là giới hạn lý thuyết: 3 $\times$ \texttt{wal\_\allowbreak{}writer\_\allowbreak{}delay} = 600 ms với PostgreSQL \texttt{off}, khoảng 1 giây với InnoDB \texttt{=2} và \texttt{=0}.}\label{fig-h10}
+\end{figure}
+
+\begin{table}[!htb]
+\centering
+\caption{Kết quả đối soát của bốn lần chạy tiêu biểu trong thí nghiệm C.}\label{tab-c-runs}
+\renewcommand{\arraystretch}{1.22}\footnotesize\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\linewidth}{L{2.35cm} L{2.75cm} r r r >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Cấu hình} & \textbf{Mức sự cố} & \textbf{Đã xác nhận} & \textbf{Mất} & \textbf{RPO} & \textbf{Ghi chú} \\
+\midrule
+InnoDB \texttt{=1} & Ngắt nguồn máy ảo & 80.798 & 0 & 0 & 4 trong 8 giao dịch đang dở đã kịp commit \\
+InnoDB \texttt{=2} & Kill tiến trình & 396.227 & 0 & 0 & Page cache còn nguyên nên nhật ký vẫn xuống đĩa \\
+InnoDB \texttt{=2} & Ngắt nguồn máy ảo & 281.183 & 2.674 & 552 ms & Mất phần nhật ký chưa \texttt{fsync}; bất biến vẫn đúng \\
+PostgreSQL \texttt{off} & Kill tiến trình & 250.920 & 69 & 20 ms & Không có giao dịch lạ; bất biến vẫn đúng \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Phân tích kỹ thuật RQ3}
+
+\textbf{1. Cấu hình bền vững giữ đúng cam kết.} PostgreSQL \texttt{synchronous\_\allowbreak{}commit = on} và InnoDB \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit = 1} không làm mất giao dịch đã xác nhận nào ở cả 12 lần crash, kể cả khi hệ điều hành bị ngắt nguồn. Ở các cấu hình này, có tổng cộng 54 giao dịch thuộc nhóm ``đang dở lúc crash nhưng đã commit'': server đã ghi bản ghi commit xuống đĩa nhưng sập trước khi kịp gửi trả lời cho client. Trường hợp này được phép: client không biết kết quả và phải tự kiểm tra lại, nhưng dữ liệu không mất và không sai. Đây cũng là lý do một ứng dụng thật cần cơ chế kiểm tra lại hoặc mã giao dịch không trùng lặp khi gặp lỗi mất kết nối lúc COMMIT.
+
+\textbf{2. Cùng một cấu hình, hai loại sự cố cho kết quả trái ngược.} Với InnoDB \texttt{=2}, kill tiến trình không làm mất giao dịch nào ở cả 5 lần, nhưng ngắt nguồn hệ điều hành làm mất giao dịch ở cả 5 lần, nhiều nhất 2.674 giao dịch, tương ứng khoảng 0,55 giây cuối. Lý do: với \texttt{=2}, mỗi COMMIT ghi log sang page cache của hệ điều hành (\texttt{write()}), còn \texttt{fsync()} chỉ chạy khoảng mỗi giây. Kill tiến trình không xóa page cache nên log vẫn được hệ điều hành ghi xuống đĩa; ngắt nguồn thì phần chưa \texttt{fsync()} mất theo page cache. Vì vậy, nếu chỉ thử bằng kill tiến trình, ta sẽ kết luận sai rằng \texttt{=2} an toàn như \texttt{=1}.
+
+\textbf{3. Các cấu hình lỏng mất nhiều hơn hẳn khi hệ điều hành sập.} PostgreSQL \texttt{off} mất tối đa 69 giao dịch (20 ms) khi kill tiến trình, nhưng tối đa 897 giao dịch (197 ms) khi ngắt nguồn. InnoDB \texttt{=0} mất tối đa 108 giao dịch (19 ms) và 3.517 giao dịch (630 ms) tương ứng. Khi kill tiến trình, chỉ phần log còn nằm trong bộ nhớ của DBMS (WAL buffers, log buffer) tại thời điểm kill bị mất. Phần này nhỏ vì log liên tục được đẩy sang hệ điều hành: ở PostgreSQL, WAL writer ghi mỗi 200 ms; ở InnoDB 8.x, các luồng ghi log riêng đẩy log buffer ra file theo từng đợt. Khi ngắt nguồn, phần đã ghi sang hệ điều hành nhưng chưa \texttt{fsync()} cũng mất, nên cửa sổ mất dài hơn.
+
+\textbf{4. RPO luôn nằm trong giới hạn lý thuyết.} Mọi RPO đo được đều nhỏ hơn chu kỳ flush định kỳ của hệ tương ứng: PostgreSQL \texttt{off} tối đa 197 ms, so với giới hạn khoảng 3 $\times$ \texttt{wal\_\allowbreak{}writer\_\allowbreak{}delay} = 600 ms; InnoDB \texttt{=2} và \texttt{=0} tối đa 552 ms và 630 ms, so với giới hạn khoảng 1 giây (\texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}timeout}). Tỉ lệ giao dịch bị mất trên tổng số giao dịch đã xác nhận cũng nhỏ, tối đa 0,95\% (InnoDB \texttt{=2}, Bảng~\ref{tab-c-runs}). Tuy nhiên, cần nhìn RPO theo thời gian chứ không theo tỉ lệ: với một hệ thống ngân hàng, mất 0,5 giây giao dịch đã báo thành công vẫn là không chấp nhận được.
+
+\textbf{5. Thời gian phục hồi.} RTO theo log DBMS (trung vị) của PostgreSQL khoảng 9 đến 11 giây, của InnoDB khoảng 18 đến 19 giây khi kill tiến trình và 7 đến 12 giây trong máy ảo. RTO không chỉ là thời gian redo:
+
+\begin{itemize}
+  \item PostgreSQL phát lại khoảng 600 đến 1.050 MB WAL chỉ trong 0,6 đến 4,3 giây, nhưng sau đó phải ghi một checkpoint kết thúc phục hồi (ghi mọi trang bẩn xuống đĩa) rồi mới nhận kết nối; phần này chiếm phần lớn RTO.
+  \item InnoDB có lượng redo cần phát lại nhỏ hơn nhiều (12 đến 100 MB tùy lần chạy) vì fuzzy checkpoint liên tục tiến điểm checkpoint, nhưng phần còn lại của quá trình khởi động (khởi tạo bộ đệm 2 GB, kiểm tra doublewrite, các plugin) chiếm thời gian đáng kể.
+  \item Giữa các cấu hình trong cùng một mức sự cố, RTO chênh nhau ít. Cấu hình flush không ảnh hưởng nhiều đến thời gian phục hồi; điều quyết định là lượng log từ checkpoint cuối và cách hệ quản trị khởi động.
+\end{itemize}
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.70\linewidth]{H9_redo_time.png}
+\caption{Thời gian redo theo lượng log cần phát lại, 42 lần crash.}\label{fig-h9}
+\end{figure}
+
+Hình~\ref{fig-h9} cho thấy một điểm đáng chú ý: thời gian redo không chỉ phụ thuộc lượng log. Khi kill tiến trình trên máy đo, InnoDB mất 7 đến 12 giây để phát lại chỉ 23 đến 65 MB redo, trong khi PostgreSQL phát lại khoảng 900 MB trong khoảng 1 giây. Giả thuyết của nhóm là nguyên nhân nằm ở cách đọc trang khi phát lại; giả thuyết này chưa được kiểm chứng vì thí nghiệm C không ghi \texttt{iostat} trong giai đoạn redo. InnoDB đọc trang trực tiếp từ đĩa (\texttt{O\_\allowbreak{}DIRECT}, bỏ qua page cache), nên mỗi trang cần sửa là một lần đọc ngẫu nhiên trên ổ SSD gắn ngoài. PostgreSQL đọc qua page cache của hệ điều hành, và page cache này vẫn còn nguyên sau khi tiến trình bị kill. Trong máy ảo, PostgreSQL redo chậm hơn trên máy đo ở cùng lượng log (vì page cache của hệ điều hành khách đã mất cùng sự cố), còn InnoDB lại nhanh hơn (đĩa ảo được máy thật lưu đệm). Vì môi trường hai mức khác nhau (máy đo và máy ảo), nhóm không so sánh RTO giữa hai mức, chỉ so sánh giữa các cấu hình trong cùng một mức.
+
+\textbf{6. Quan hệ với thí nghiệm A.} Trong cùng thời gian bơm tải, các cấu hình lỏng nhận được nhiều xác nhận COMMIT hơn cấu hình bền vững khoảng 3 đến 4 lần (ví dụ khi kill tiến trình, trung bình 311.319 xác nhận với PostgreSQL \texttt{off} so với 91.192 với \texttt{on}), nhưng nhỏ hơn nhiều so với khoảng chênh TPS ở thí nghiệm A ở 8 client (PostgreSQL 18,2 lần, InnoDB \texttt{=0} so với \texttt{=1} 6,2 lần). Lý do là công cụ \texttt{crash\_\allowbreak{}client.py} viết bằng Python với 8 luồng nên thông lượng bị chặn ở phía client (cấu hình lỏng chỉ đạt khoảng 3.500 đến 5.000 giao dịch mỗi giây, so với 20.930 của sysbench), vì vậy TPS ở thí nghiệm C không dùng để so sánh với thí nghiệm A. Đặt cạnh nhau, hai thí nghiệm cho thấy rõ đánh đổi: cấu hình lỏng tăng thông lượng nhiều lần, đổi lại có thể mất vài trăm millisecond giao dịch đã báo thành công khi hệ điều hành sập. Dữ liệu vẫn nhất quán, nhưng không còn đầy đủ.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\subsection{Sự cố trong quá trình đo và độ tin cậy của số liệu}
+
+\begin{itemize}
+  \item \textbf{Đổi công cụ ảo hóa.} VirtualBox không cài được trên kernel 7.0 có Secure Boot, nên nhóm dùng KVM. Ngắt nguồn bằng \texttt{virsh destroy} có cùng ý nghĩa với tắt nguồn máy ảo của VirtualBox.
+  \item \textbf{Hết đĩa trong máy ảo.} Ở lượt chạy mức hệ điều hành đầu tiên, phân vùng hệ thống của máy ảo chỉ được cấp 19 GB và đầy giữa chừng (PostgreSQL giữ tới 8 GB WAL theo \texttt{wal\_\allowbreak{}keep\_\allowbreak{}size}). Các lần chạy bị ảnh hưởng bị loại bỏ. Nhóm mở rộng phân vùng lên 38 GB và chạy lại toàn bộ 21 lần của mức này; mọi số liệu trong Bảng~\ref{tab-c} lấy từ lượt chạy lại.
+  \item \textbf{Khôi phục log của MySQL.} Lúc hết đĩa, file log JSON của container MySQL trong máy ảo bị ghi dở một dòng, khiến lệnh \texttt{docker logs} dừng đọc tại đó. Thời gian redo và RTO theo log của 13 lần chạy MySQL ở mức hệ điều hành được khôi phục bằng cách đọc thẳng file log gốc và cắt theo thời điểm của từng lần chạy (\texttt{scripts/\allowbreak{}fix\_\allowbreak{}mysql\_\allowbreak{}os\_\allowbreak{}dblog.py}). Số giao dịch mất, RPO và RTO đo từ máy thật không bị ảnh hưởng.
+  \item \textbf{Một ngoại lệ về RTO.} Lần InnoDB \texttt{=2} đầu tiên ở mức hệ điều hành có RTO theo log 29,4 giây, gấp khoảng 2,5 lần các lần khác, dù thời gian redo bình thường (2,9 giây). Vì vậy Bảng~\ref{tab-c} dùng trung vị thay cho trung bình.
+\end{itemize}
+Các giới hạn chung của thí nghiệm C (không thử mất điện thật, mỗi ô chỉ có 3 hoặc 5 lần crash nên RPO lớn nhất và RTO chỉ mang tính định hướng) được trình bày ở mục~\ref{sec-gioi-han}.

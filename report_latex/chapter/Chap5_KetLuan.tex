@@ -1,0 +1,64 @@
+\clearpage
+\chapter{Khuyến nghị cấu hình, giới hạn thực nghiệm và kết luận}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Khung khuyến nghị cấu hình theo loại ứng dụng}\label{sec-khuyen-nghi}
+
+Từ cơ chế đã phân tích ở Chương 2 và bằng chứng định lượng ở Chương 4, Bảng~\ref{tab-khuyen-nghi} tổng hợp khung lựa chọn cấu hình flush log theo yêu cầu của ứng dụng. Cơ chế bảo vệ trang (Full-Page Writes, doublewrite) nên giữ bật ở mọi loại ứng dụng: tắt chúng không làm mất giao dịch trong điều kiện bình thường nhưng để lại nguy cơ hỏng trang không phục hồi được khi hệ điều hành sập hoặc mất điện.
+
+\begin{table}[!htb]
+\centering
+\caption{Khung khuyến nghị lựa chọn cấu hình flush log theo loại ứng dụng.}\label{tab-khuyen-nghi}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{3.35cm} L{2.45cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Loại ứng dụng} & \textbf{Cấu hình đề xuất} & \textbf{Cơ sở kỹ thuật và mốc định lượng từ Chương 4} \\
+\midrule
+Tài chính, đơn hàng, mọi dữ liệu không được phép mất & PostgreSQL \texttt{synchronous\_\allowbreak{}commit = on}; InnoDB \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit = 1} & Không mất giao dịch nào qua 12 lần sự cố ở cả hai mức. Cái giá là TPS thấp hơn cấu hình nới lỏng 3,7--18,2 lần (PostgreSQL) và 2,8--11,7 lần (InnoDB); với 1 client, TPS bị chặn ở tốc độ \texttt{fsync} của ổ (389 TPS so với trần 424 lần/giây). \\
+Log, số liệu theo dõi, dữ liệu tái tạo được; chấp nhận mất dưới 1 giây cuối khi máy sập & PostgreSQL \texttt{off}; InnoDB \texttt{=0} & TPS cao hơn nhiều lần (PostgreSQL \texttt{off} gấp 18,2 lần ở 8 client). RPO lớn nhất 197 ms (PostgreSQL) và 630 ms (InnoDB), luôn dưới giới hạn lý thuyết 600 ms và 1 giây; bất biến dữ liệu vẫn đúng ở mọi lần sự cố. \\
+Chỉ lo tiến trình DBMS sập, hệ điều hành và phần cứng ổn định & InnoDB \texttt{=2} (PostgreSQL không có lựa chọn tương đương) & Không mất giao dịch khi kill tiến trình (0/5 lần) nhưng mất tới 2.674 giao dịch (RPO 552 ms) ở 5/5 lần ngắt nguồn máy ảo. Không nên dùng nếu không chắc về hệ điều hành. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Một số khuyến nghị bổ sung rút ra từ kết quả đo:
+
+\begin{itemize}
+  \item \textbf{Giảm chi phí ảnh trang của PostgreSQL:} tăng \texttt{checkpoint\_\allowbreak{}timeout} hoặc \texttt{max\_\allowbreak{}wal\_\allowbreak{}size} làm giảm số lần ghi ảnh trang đầy đủ (FPI), vốn chiếm 82\% WAL ngay sau checkpoint; đổi lại lượng WAL phải phát lại khi phục hồi lớn hơn và RTO dài hơn.
+  \item \textbf{Giảm chi phí doublewrite của InnoDB:} doublewrite chiếm khoảng 44\% tổng lượng ghi đĩa mỗi giao dịch; có thể đặt vùng doublewrite trên ổ nhanh riêng (\texttt{innodb\_\allowbreak{}doublewrite\_\allowbreak{}dir}) hoặc dùng thiết bị lưu trữ hỗ trợ ghi nguyên tử.
+  \item \textbf{Xử lý mất kết nối đúng lúc COMMIT:} 54 giao dịch ``đang dở nhưng đã được lưu'' ở thí nghiệm C cho thấy client không biết chắc kết quả khi kết nối đứt lúc COMMIT. Ứng dụng nên dùng mã giao dịch không trùng (idempotency key) và kiểm tra lại thay vì gửi lại ngay.
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Giới hạn thực nghiệm}\label{sec-gioi-han}
+
+Mục tiêu của đề tài là phân tích cơ chế và so sánh tương đối giữa các cấu hình trong cùng một điều kiện, không phải đo hiệu năng tuyệt đối của một hệ thống sản xuất. Thực nghiệm còn một số giới hạn, chủ yếu ảnh hưởng tới độ lớn của số liệu chứ không làm thay đổi kết luận đối với ba câu hỏi nghiên cứu.
+
+Về phần cứng, mọi phép đo dùng một máy và một ổ SSD SATA gắn ngoài qua USB 3, có bộ đệm ghi (\texttt{write back}). Tốc độ \texttt{fsync} của ổ này (424 lần/giây với \texttt{fdatasync}, 210 lần/giây với \texttt{fsync}) thấp hơn nhiều so với ổ NVMe máy chủ, nên giá trị tuyệt đối của TPS và độ trễ chỉ đúng với cấu hình này; xu hướng (cấu hình bền vững bị chặn bởi tốc độ \texttt{fsync}, \textit{group commit} thu hẹp khoảng cách khi tăng client) vẫn giữ nguyên.
+
+Về loại sự cố, thí nghiệm chỉ gây sự cố ở mức tiến trình và mức hệ điều hành; không mô phỏng mất điện vật lý, nên chưa kiểm chứng được trường hợp ổ không tôn trọng lệnh flush; một số ổ SSD phổ thông đã được chỉ ra là mất dữ liệu đã xác nhận khi mất điện [10], [11]. Mức hệ điều hành được mô phỏng bằng \texttt{virsh destroy}, tức dừng đột ngột tiến trình QEMU của máy ảo. Cách này làm mất toàn bộ page cache của hệ điều hành khách nhưng không làm mất page cache của máy chủ vật lý; chế độ cache của đĩa ảo (\texttt{cache=} trong cấu hình libvirt) cũng không được ghi lại khi chạy. Do đó số giao dịch mất đo được ở mức này là cận dưới của trường hợp sập hệ điều hành trên máy thật hoặc mất điện. Binlog của MySQL bị tắt để so sánh trực tiếp redo log với WAL; trên hệ thống thật có bật binlog, chi phí đồng bộ của MySQL sẽ cao hơn.
+
+Về workload, TPC-B được cài bằng sysbench với bảng chi nhánh chỉ 50 dòng (scale 50), nên ở 32 client có tranh chấp khóa và kết quả ở mức tải cao phản ánh một phần đặc điểm của workload này. Dữ liệu 5 triệu tài khoản với cập nhật ngẫu nhiên là trường hợp bất lợi cho Full-Page Writes; workload truy cập tập trung vào ít trang sẽ có tỉ lệ ảnh trang thấp hơn. Thí nghiệm B chỉ đo ở 8 client và chưa thay đổi \texttt{checkpoint\_\allowbreak{}timeout}.
+
+Về số lần lặp, mỗi ô của thí nghiệm A và B có 3 lần chạy, mỗi ô của thí nghiệm C có 3 hoặc 5 lần sự cố. Số lần này đủ để khẳng định ô nào có mất dữ liệu và ô nào không, nhưng RPO lớn nhất và RTO chỉ mang tính định hướng; TPS ở thí nghiệm B dao động 17--20\% nên chưa kết luận được về ảnh hưởng của bảo vệ trang lên thông lượng.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Kết luận và hướng phát triển}\label{sec-ket-luan}
+
+Đề tài đã phân tích có hệ thống cơ chế đảm bảo độ bền và phục hồi sau sự cố của PostgreSQL 16 và MySQL 8.4 InnoDB, và kiểm chứng bằng ba thí nghiệm trên cùng một máy với tổng cộng 45 lần chạy đo thông lượng, 12 lần chạy đo chi phí bảo vệ trang và 42 lần gây sự cố. Ba phát hiện định lượng chính:
+
+\begin{itemize}
+  \item \textbf{RQ1:} chờ \texttt{fsync} khi COMMIT là chi phí lớn nhất của độ bền: TPS thấp hơn cấu hình nới lỏng 2,8--18,2 lần, và với 1 client bị chặn đúng bằng tốc độ \texttt{fsync} của ổ. \textit{Group commit} thu hẹp khoảng cách khi tăng client nhưng không xóa bỏ chi phí này.
+  \item \textbf{RQ2:} hai hệ trả giá chống rách trang ở hai chỗ khác nhau: PostgreSQL trong WAL (tăng 5,7 lần trong cửa sổ đo 300 giây với \texttt{checkpoint\_\allowbreak{}timeout = 5min}, dồn ngay sau checkpoint), InnoDB trong lượng ghi đĩa (tăng 1,8 lần, redo log không đổi).
+  \item \textbf{RQ3:} cấu hình bền vững không mất giao dịch nào; cấu hình nới lỏng chỉ mất trọn vẹn một phần giây giao dịch cuối, chưa lần nào làm sai dữ liệu. InnoDB \texttt{=2} an toàn khi kill tiến trình nhưng mất dữ liệu khi hệ điều hành sập, nên kiểm thử độ bền phải gồm cả sự cố mức hệ điều hành.
+\end{itemize}
+\textbf{Hướng phát triển:}
+
+\begin{itemize}
+  \item Lặp lại trên ổ NVMe có PLP và ổ không tôn trọng flush, kết hợp ngắt nguồn vật lý có kiểm soát.
+  \item Bật binlog và nhân bản đồng bộ (\texttt{synchronous\_\allowbreak{}standby\_\allowbreak{}names} ở PostgreSQL) để đo chi phí độ bền trên nhiều máy.
+  \item Khảo sát \texttt{checkpoint\_\allowbreak{}timeout}, \texttt{max\_\allowbreak{}wal\_\allowbreak{}size}, \texttt{commit\_\allowbreak{}delay} và tăng số lần lặp ở thí nghiệm B.
+  \item Ghi \texttt{iostat} trong giai đoạn redo ở thí nghiệm C để kiểm chứng giả thuyết về thời gian phục hồi của InnoDB.
+\end{itemize}

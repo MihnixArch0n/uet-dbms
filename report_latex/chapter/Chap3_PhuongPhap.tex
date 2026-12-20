@@ -1,0 +1,215 @@
+\clearpage
+\chapter{Phương pháp và thiết kế thực nghiệm}\label{sec-pp}
+
+Chương này mô tả những gì dùng chung cho cả ba thí nghiệm: máy đo, dữ liệu, workload, cách kiểm chứng tính đúng, cơ sở lựa chọn chỉ số và thiết kế chi tiết của thí nghiệm C. Thiết kế thí nghiệm A và B được trình bày ngắn ở đây, quy trình đo chi tiết ở mục~\ref{sec-quy-trinh-ab} và kết quả ở mục~\ref{sec-expA}, mục~\ref{sec-expB}. Mọi lệnh và script nằm trong repo của nhóm; báo cáo chỉ giải thích cách làm và lý do.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Máy đo và môi trường}
+
+Tất cả số liệu chính thức được đo trên \textbf{một máy duy nhất}, cùng phiên bản phần mềm và cùng cấu hình, để số liệu của ba thí nghiệm so sánh được với nhau. Hai hệ quản trị chạy trong Docker với cùng giới hạn tài nguyên (4 CPU, 6 GB RAM mỗi container); trong mỗi lần đo chỉ một hệ được bật để hai hệ không tranh tài nguyên.
+
+\begin{table}[!htb]
+\centering
+\caption{Cấu hình máy đo và máy ảo (chép từ \texttt{results/\allowbreak{}env/\allowbreak{}hardware.txt}).}\label{tab-hw}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{>{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Thành phần} & \textbf{Cấu hình} \\
+\midrule
+CPU & AMD Ryzen AI 9 HX 370, 12 nhân / 24 luồng \\
+Bộ nhớ & 30 GiB \\
+Ổ chứa dữ liệu & SSD SATA HS-SSD-C100 240 GB (không có DRAM cache), gắn ngoài qua USB 3 (UASP), hệ file ext4; bộ đệm ghi của ổ: \texttt{write back} \\
+Tốc độ fsync của ổ & \texttt{fdatasync} 424 lần/giây (2,36 ms/lần), \texttt{fsync} 210 lần/giây (đo bằng \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync}) \\
+Hệ điều hành & Ubuntu 24.04.5 LTS, kernel 7.0.0 \\
+Container & Docker 29.10, Docker Compose 5.8 \\
+Hệ quản trị & PostgreSQL 16.16 (image \texttt{postgres:16}), MySQL 8.4.13 (image \texttt{mysql:8.4}) \\
+Công cụ đo & sysbench 1.0.20 (thí nghiệm A, B); Python 3.14 với psycopg 3 và PyMySQL (thí nghiệm C) \\
+Máy ảo (thí nghiệm C, mức hệ điều hành) & KVM/QEMU + libvirt; 4 vCPU, 8 GB RAM, đĩa ảo qcow2 40 GB trên cùng ổ SSD; Ubuntu Server 24.04; cùng image Docker và cấu hình như máy đo (\texttt{restart: always}); ngắt nguồn bằng \texttt{virsh destroy dbvm}, bật lại bằng \texttt{virsh start dbvm} [1] \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Con số fsync ở Bảng~\ref{tab-hw} là giới hạn trên của thông lượng khi chỉ có một client và mỗi COMMIT phải chờ một lần fsync. Nó được dùng để giải thích kết quả thí nghiệm A (mục~\ref{sec-expA}). Con số 424 lần \texttt{fdatasync} mỗi giây (2,36 ms mỗi lần) đồng thời là bằng chứng gián tiếp rằng ổ có thực hiện lệnh flush: nếu ổ bỏ qua lệnh này và chỉ ghi vào bộ đệm ghi, mỗi lần đồng bộ chỉ tốn thời gian truyền dữ liệu qua USB và tốc độ phải cao hơn nhiều lần. Đây chưa phải kiểm chứng trực tiếp bằng ngắt nguồn vật lý (mục~\ref{sec-gioi-han}).
+
+\textbf{Máy ảo cho crash hệ điều hành.} Mức sự cố thứ hai của thí nghiệm C cần tắt ngang cả hệ điều hành đang chạy DBMS, nên hai hệ được đặt trong một máy ảo trên chính máy đo. Nhóm dự kiến dùng VirtualBox, nhưng mô-đun nhân của VirtualBox không biên dịch được với kernel 7.0 khi Secure Boot đang bật, nên chuyển sang KVM/QEMU quản lý bằng libvirt. KVM có sẵn trong nhân Linux và có một ưu điểm cho thí nghiệm: lệnh flush của máy ảo được chuyển xuống đĩa của máy thật, nên dữ liệu đã fsync trong máy ảo thực sự nằm trên đĩa. Cần lưu ý \texttt{virsh destroy} chỉ dừng đột ngột tiến trình QEMU của máy ảo, không làm sập máy thật: page cache của hệ điều hành khách mất hoàn toàn, nhưng page cache của máy chủ vật lý vẫn còn. Vì vậy mức sự cố này mô phỏng việc hệ điều hành sập, không phải mất điện (mục~\ref{sec-gioi-han}).
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Dữ liệu}
+
+Dữ liệu là lược đồ ngân hàng của pgbench (chuẩn TPC-B) với hệ số scale 50: 50 chi nhánh, 500 giao dịch viên, 5.000.000 tài khoản, cùng bảng lịch sử giao dịch ban đầu rỗng. Bảng lịch sử có thêm cột \texttt{txn\_\allowbreak{}id} để đối soát ở thí nghiệm C. Dữ liệu được sinh một lần trong PostgreSQL bằng \texttt{pgbench -{}i -{}s 50}, xuất ra CSV và nạp nguyên vẹn sang MySQL, nên hai hệ chứa đúng cùng một bộ dữ liệu (khoảng 755 MB trong PostgreSQL và 603 MB trong MySQL). Với bộ đệm 2 GB mỗi hệ, toàn bộ dữ liệu nằm gọn trong bộ nhớ, nên chi phí đo được chủ yếu là chi phí ghi log và ghi trang chứ không phải đọc dữ liệu.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Workload}
+
+Mỗi giao dịch mô phỏng một lần gửi hoặc rút tiền theo đúng giao dịch mặc định của pgbench: chọn ngẫu nhiên một tài khoản, một giao dịch viên, một chi nhánh và số tiền \texttt{delta} trong khoảng từ $-$5000 đến 5000; cộng \texttt{delta} vào ba số dư; đọc lại số dư tài khoản; ghi một dòng vào bảng lịch sử. Năm câu lệnh này nằm trong \textbf{một} giao dịch.
+
+\begin{itemize}
+  \item Thí nghiệm A và B đo hiệu năng, nên dùng sysbench [9] với script \texttt{workload/\allowbreak{}tpcb.lua} để cùng một công cụ chạy được trên cả hai hệ.
+  \item Thí nghiệm C cần biết chính xác giao dịch nào đã được xác nhận, nên dùng công cụ riêng \texttt{workload/\allowbreak{}crash\_\allowbreak{}client.py} (mô tả ở phần thiết kế thí nghiệm C).
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Cấu hình nền}
+
+Hai hệ dùng chung một cấu hình nền tương đương và bền vững, tổng hợp ở Bảng~\ref{tab-cfg}; mỗi thí nghiệm chỉ thay đổi đúng nhóm tham số đang nghiên cứu.
+
+\begin{table}[!htb]
+\centering
+\caption[{Cấu hình nền của hai hệ.}]{Cấu hình nền của hai hệ. Đây cũng là \textbf{cấu hình bền vững}; mỗi thí nghiệm chỉ thay đổi đúng tham số đang nghiên cứu.}\label{tab-cfg}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{2.95cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Mục} & \textbf{PostgreSQL} & \textbf{MySQL InnoDB} \\
+\midrule
+Bộ đệm dữ liệu & \texttt{shared\_\allowbreak{}buffers = 2GB} & \texttt{innodb\_\allowbreak{}buffer\_\allowbreak{}pool\_\allowbreak{}size = 2G} \\
+Log trước checkpoint & \texttt{max\_\allowbreak{}wal\_\allowbreak{}size = 4GB}, \texttt{checkpoint\_\allowbreak{}timeout = 5min} & \texttt{innodb\_\allowbreak{}redo\_\allowbreak{}log\_\allowbreak{}capacity = 4G} \\
+Flush log khi COMMIT & \texttt{synchronous\_\allowbreak{}commit = on}, \texttt{fsync = on} & \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit = 1} \\
+Chu kỳ flush nền & \texttt{wal\_\allowbreak{}writer\_\allowbreak{}delay = 200ms} & \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}timeout = 1} \\
+Chống rách trang & \texttt{full\_\allowbreak{}page\_\allowbreak{}writes = on} & \texttt{innodb\_\allowbreak{}doublewrite = ON} \\
+Checksum trang & Bật khi khởi tạo (\texttt{-{}-{}data-{}checksums}) & Mặc định (\texttt{crc32}) \\
+Binlog & (không có) & Tắt (\texttt{skip-{}log-{}bin}) để chỉ so sánh redo log với WAL \\
+Ghi log phục hồi & \texttt{log\_\allowbreak{}checkpoints = on} & \texttt{log\_\allowbreak{}error\_\allowbreak{}verbosity = 3} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Bất biến và kiểm chứng tính đúng}
+
+Gọi $A$ là tổng số dư tài khoản, $T$ là tổng số dư giao dịch viên, $B$ là tổng số dư chi nhánh và $H$ là tổng \texttt{delta} trong bảng lịch sử.
+
+\begin{enumerate}
+  \item \textbf{Trạng thái ban đầu:} sau khi sinh dữ liệu, $A = T = B = H = 0$. Điều này được kiểm tra bằng truy vấn và lưu lại (mục~\ref{sec-kiem-chung}), không giả định.
+  \item \textbf{Logic giao dịch:} mỗi giao dịch cộng cùng một \texttt{delta} vào cả bốn đại lượng, trong một giao dịch duy nhất.
+  \item \textbf{Hệ quả:} nếu mọi giao dịch hoặc được áp dụng toàn bộ, hoặc không được áp dụng gì (tính nguyên tử), thì $A = T = B = H$ luôn đúng. Một giao dịch chỉ được ghi một phần sẽ làm lệch các tổng.
+  \item \textbf{Giới hạn:} bất biến không phát hiện được việc mất trọn vẹn một giao dịch, vì khi đó bốn tổng vẫn bằng nhau. Việc phát hiện mất giao dịch do bước đối soát của thí nghiệm C đảm nhận.
+\end{enumerate}
+Script kiểm tra bất biến được kiểm chứng theo hai chiều trên máy đo. \textbf{Kiểm chứng dương:} sau 60 giây chạy workload, bốn tổng bằng nhau và số dòng lịch sử bằng đúng số giao dịch sysbench báo. \textbf{Kiểm chứng âm:} cố ý sửa số dư của một tài khoản thì script báo \texttt{FAIL}. Hai kiểm chứng này được làm cho cả PostgreSQL và MySQL; kết quả nằm ở mục~\ref{sec-kiem-chung}.
+
+Ở thí nghiệm B và C, trước mỗi lần chạy, script đưa dữ liệu về trạng thái ban đầu (xóa bảng lịch sử, đưa mọi số dư về 0) và dừng lại nếu bất biến chưa phải \texttt{0|\allowbreak{}0|\allowbreak{}0|\allowbreak{}0|\allowbreak{}0}. Ở thí nghiệm A việc này chỉ làm một lần trước mỗi loạt (mỗi DBMS), nên dữ liệu tích lũy qua các lần chạy trong loạt (mục~\ref{sec-expA}).
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Kiểm chứng môi trường và công cụ đo}\label{sec-kiem-chung}
+
+Trước khi chạy thí nghiệm chính thức, nhóm kiểm chứng từng thành phần của môi trường và công cụ đo; nếu một bước sai, mọi số liệu phía sau đều mất giá trị. Tốc độ đồng bộ đĩa đã nêu ở Bảng~\ref{tab-hw}; các bước còn lại cho kết quả như sau:
+
+\begin{itemize}
+  \item \textbf{Dữ liệu hai hệ sau khi nạp:} số dòng bốn bảng giống hệt nhau (50 / 500 / 5.000.000 / 0) và bất biến ban đầu bằng 0 trên cả hai hệ.
+  \item \textbf{Script kiểm tra bất biến:} trên PostgreSQL, sau 60 giây chạy tải bốn tổng bằng nhau và số dòng lịch sử bằng số giao dịch sysbench báo (\texttt{OK}); trên MySQL, 70.756 giao dịch cho bốn tổng cùng bằng $-$107.122 (\texttt{OK}). Cố ý làm lệch một số dư (+1) thì cả hai hệ đều báo \texttt{FAIL}.
+  \item \textbf{Máy ảo sau khi ngắt nguồn:} hai container tự khởi động lại; PostgreSQL phát hiện lần tắt không sạch và phát lại khoảng 640 MB WAL trong 2,76 giây.
+  \item \textbf{Công cụ đối soát \texttt{crash\_\allowbreak{}client.py} khi không có sự cố:} 30 giây chạy cho 24.005 giao dịch đã xác nhận, đúng 24.005 dòng có \texttt{txn\_\allowbreak{}id} trong bảng lịch sử, bất biến \texttt{OK}.
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Tóm tắt thiết kế ba thí nghiệm}
+
+\begin{table}[!htb]
+\centering
+\caption[{Tóm tắt thiết kế ba thí nghiệm.}]{Tóm tắt thiết kế ba thí nghiệm. Tên tham số cụ thể ở Bảng~\ref{tab-cfg}; quy trình đo chi tiết của A và B ở mục~\ref{sec-quy-trinh-ab}.}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{l >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{} & \textbf{A -- Chi phí flush log} & \textbf{B -- Chi phí bảo vệ trang} & \textbf{C -- Crash và phục hồi} \\
+\midrule
+Thay đổi & Tham số flush log (PostgreSQL on/off; InnoDB 1/2/0) và số client (1, 8, 32) & Bảo vệ trang bật/tắt (PostgreSQL Full-Page Writes; InnoDB doublewrite); 8 client & 5 cấu hình flush $\times$ 2 mức sự cố \\
+Giữ cố định & Bảo vệ trang bật & Flush log chặt & Bảo vệ trang bật, 8 luồng tải \\
+Số lần chạy & 45 (3 lần mỗi ô, đo 300 s sau 60 s warmup) & 12 (3 lần mỗi ô, đo 300 s sau 60 s warmup) & 42 lần crash \\
+Đo & TPS, độ trễ, số fsync và byte log mỗi giao dịch & Byte WAL, ảnh trang, byte ghi đĩa mỗi giao dịch, TPS & Giao dịch mất, RPO, RTO, thời gian redo, bất biến, hỏng dữ liệu \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Thời gian đo 300 giây được chọn để mỗi lần chạy chứa ít nhất một chu kỳ checkpoint (\texttt{checkpoint\_\allowbreak{}timeout = 5min}). Nếu đo ngắn hơn, có lần chạy có checkpoint, có lần không, và số liệu sẽ lệch. Với mỗi ô, nhóm báo cáo giá trị trung bình của 3 lần lặp kèm hệ số biến thiên (CV); ô nào có CV trên 10\% được ghi chú trong phần kết quả.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Cơ sở lựa chọn chỉ số chính}
+
+\begin{itemize}
+  \item \textbf{TPS kèm hệ số biến thiên (CV):} thông lượng đo sức chịu tải tổng thể; CV giữa 3 lần lặp cho biết khác biệt giữa hai cấu hình là thực chất hay chỉ là nhiễu. Ô nào có CV trên 10\% được chỉ ra riêng khi phân tích.
+  \item \textbf{Độ trễ p50, p95, p99:} p50 phản ánh thời gian chờ điển hình của một COMMIT (gần với thời gian một hoặc hai lần \texttt{fsync}), còn p95 và p99 cho thấy phần ``đuôi'' do tranh chấp khóa hoặc do checkpoint.
+  \item \textbf{Số \texttt{fsync} mỗi giao dịch:} đo trực tiếp hiệu quả của \textit{group commit}, tách được chi phí chờ đĩa khỏi các nguyên nhân khác làm thay đổi TPS.
+  \item \textbf{Byte nhật ký, byte bảo vệ trang và byte ghi đĩa mỗi giao dịch:} là các đại lượng đếm, ổn định hơn nhiều so với TPS, nên là căn cứ chính cho RQ2. Lượng ghi đĩa đo độc lập bằng \texttt{iostat} để đối chiếu với bộ đếm nội bộ của DBMS.
+  \item \textbf{Số giao dịch mất, RPO, RTO và bất biến:} số giao dịch mất và RPO trả lời trực tiếp câu hỏi về durability; bất biến và kiểm tra hỏng trang trả lời câu hỏi về tính đúng; RTO theo log DBMS đo thời gian phục hồi mà không tính thời gian máy ảo khởi động.
+\end{itemize}
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Quy trình đo của thí nghiệm A và B}\label{sec-quy-trinh-ab}
+
+Thí nghiệm A và B dùng sysbench làm công cụ sinh tải và chạy toàn bộ vào ban đêm (với thí nghiệm A: loạt PostgreSQL từ 02:55 đến 04:47 và loạt MySQL từ 04:48 đến 07:44 sáng 25/11) để giảm nhiễu từ tải nền của máy đo. Các lần chạy thử trước đó (30 giây, 1 lần lặp) chỉ dùng để kiểm tra quy trình và không được dùng trong báo cáo.
+
+\textbf{Thí nghiệm A.} Mỗi lần chạy theo cùng một quy trình để các ô có cùng điểm xuất phát về phía DBMS (khởi động lại, checkpoint, làm nóng). Trước mỗi loạt (một DBMS), script đưa tham số và dữ liệu về trạng thái ban đầu rồi kiểm tra bất biến phải bằng \texttt{0|\allowbreak{}0|\allowbreak{}0|\allowbreak{}0|\allowbreak{}0}. Dữ liệu chỉ được đưa về ban đầu một lần cho cả loạt, không phải trước từng lần chạy, nên số dư và bảng lịch sử tích lũy qua các lần chạy kế tiếp nhau. Với mỗi lần chạy: (1) khởi động lại DBMS; (2) với PostgreSQL, chạy \texttt{CHECKPOINT} và xóa thống kê WAL; (3) làm nóng 60 giây (sysbench 1.0.20 không có tùy chọn \texttt{-{}-{}warmup-{}time} nên làm nóng được chạy riêng); (4) chụp thống kê ``trước'' sau khi làm nóng, để các hiệu số chỉ chứa giai đoạn đo chính thức; (5) bật \texttt{iostat} mỗi 10 giây và chạy sysbench 300 giây; (6) chụp thống kê ``sau''; (7) kiểm tra bất biến.
+
+\textbf{Thí nghiệm B.} Mỗi lần chạy bắt đầu từ trạng thái dữ liệu ban đầu (bất biến bằng 0) và được chạy trong container riêng đã khởi động lại. Với PostgreSQL, trước khi đo nhóm chạy \texttt{CHECKPOINT} thủ công để mọi lần chạy bắt đầu cùng một điểm của chu kỳ checkpoint (điều này quan trọng vì ảnh trang đầy đủ chỉ sinh ra sau checkpoint). Script ghi LSN đầu và cuối của khoảng đo, rồi dùng \texttt{pg\_\allowbreak{}waldump -{}-{}stats=record} trên khoảng đó để phân loại WAL (Hình~\ref{fig-h8}). Với InnoDB, nhóm ghi số trang được flush và số trang ghi qua doublewrite. Với cả hai hệ, \texttt{iostat} được dùng làm số đo độc lập về lượng ghi đĩa thực tế để đối chiếu.
+
+\FloatBarrier
+\Needspace{6\baselineskip}
+\section{Thiết kế thí nghiệm C: crash và phục hồi}
+
+Câu hỏi: với từng cấu hình flush và từng loại sự cố, có giao dịch \textbf{đã được xác nhận COMMIT} nào bị mất không (RPO), dữ liệu có còn nhất quán không, và phục hồi mất bao lâu (RTO)?
+
+\textbf{Hai mức sự cố.} Mỗi loại sự cố xóa một số tầng khác nhau trên đường đi của dữ liệu (mục~\ref{sec-dat-van-de}), nên được thử riêng:
+
+\begin{table}[!htb]
+\centering
+\caption{Ba mức sự cố và phạm vi thí nghiệm.}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{2.35cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X >{\hsize=1.000\hsize\raggedright\arraybackslash}X L{2.35cm}}
+\toprule
+\textbf{Mức} & \textbf{Cách gây sự cố} & \textbf{Dữ liệu bị xóa} & \textbf{Chạy trên} \\
+\midrule
+1. Crash tiến trình & \texttt{docker kill -{}s KILL} container DBMS khi đang có tải & Bộ nhớ của DBMS (bộ đệm, WAL buffers, log buffer). Page cache của hệ điều hành còn nguyên & Máy đo \\
+2. Crash hệ điều hành & Ngắt nguồn máy ảo (\texttt{virsh destroy}) khi đang có tải & Thêm page cache của hệ điều hành khách: dữ liệu đã \texttt{write()} nhưng chưa \texttt{fsync()} & Máy ảo KVM \\
+3. Mất điện thật & Không thực hiện & Thêm bộ đệm ghi của ổ đĩa nếu ổ không tôn trọng lệnh flush & Chỉ phân tích lý thuyết \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Ma trận chạy.} Năm cấu hình (PostgreSQL \texttt{on}, \texttt{off}; InnoDB \texttt{=1}, \texttt{=2}, \texttt{=0}) nhân hai mức sự cố. Cấu hình bền vững chạy 3 lần; cấu hình có thể mất dữ liệu chạy 5 lần, vì việc mất phụ thuộc thời điểm crash. Tổng cộng 2 $\times$ (3 + 5 + 3 + 5 + 5) = 42 lần crash.
+
+\textbf{Công cụ bơm tải có nhật ký xác nhận.} sysbench không cho biết giao dịch nào đã được xác nhận, nên nhóm viết \texttt{workload/\allowbreak{}crash\_\allowbreak{}client.py}, chạy trên máy thật (ngoài phạm vi sự cố) với 8 luồng. Mỗi giao dịch mang một mã \texttt{txn\_\allowbreak{}id} duy nhất, được ghi vào bảng lịch sử cùng với giao dịch. Mỗi luồng ghi hai nhật ký, ghi từng dòng xuống file ngay lập tức:
+
+\begin{itemize}
+  \item nhật ký \textbf{đã gửi}: \texttt{txn\_\allowbreak{}id} ngay \textbf{trước} khi gửi COMMIT;
+  \item nhật ký \textbf{đã xác nhận}: \texttt{txn\_\allowbreak{}id} và thời điểm ngay \textbf{sau} khi COMMIT trả về thành công.
+\end{itemize}
+Công cụ được kiểm chứng khi không có sự cố: sau 30 giây chạy, số giao dịch đã xác nhận đúng bằng số dòng có \texttt{txn\_\allowbreak{}id} trong bảng lịch sử, và bất biến đúng (mục~\ref{sec-kiem-chung}).
+
+\textbf{Quy trình mỗi lần crash} (\texttt{scripts/\allowbreak{}run\_\allowbreak{}expC.sh}):
+
+\begin{enumerate}
+  \item Đặt tham số flush, khởi động lại DBMS, đưa dữ liệu về trạng thái ban đầu và xác nhận bất biến bằng 0; với PostgreSQL chạy thêm \texttt{CHECKPOINT} để mọi lần có cùng điểm xuất phát.
+  \item Chạy công cụ bơm tải 8 luồng trong một khoảng ngẫu nhiên từ 60 đến 120 giây, rồi gây sự cố và ghi thời điểm $t_{\text{crash}}$.
+  \item Khởi động lại DBMS (mức 1) hoặc bật lại máy ảo (mức 2), ghi thời điểm ra lệnh $t_{\text{start}}$.
+  \item Thử kết nối mỗi 0,2 giây; lần đầu thành công ghi $t_{\text{ready}}$.
+  \item Lưu log của DBMS ở lần khởi động này, đọc các mốc phục hồi.
+  \item Đối soát, kiểm tra bất biến và kiểm tra hỏng dữ liệu.
+\end{enumerate}
+\textbf{Đối soát.} Gọi ACK là tập \texttt{txn\_\allowbreak{}id} đã được xác nhận, SENT là tập đã gửi COMMIT, PRESENT là tập \texttt{txn\_\allowbreak{}id} còn trong bảng lịch sử sau phục hồi. Từ đó:
+
+\begin{table}[!htb]
+\centering
+\caption{Định nghĩa các chỉ số của thí nghiệm C (\texttt{scripts/\allowbreak{}reconcile.py}, \texttt{scripts/\allowbreak{}parse\_\allowbreak{}recovery\_\allowbreak{}log.py}).}
+\renewcommand{\arraystretch}{1.22}\small
+\begin{tabularx}{\linewidth}{L{2.65cm} L{4.35cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
+\toprule
+\textbf{Chỉ số} & \textbf{Công thức} & \textbf{Ý nghĩa và yêu cầu} \\
+\midrule
+Giao dịch bị mất & ACK $\setminus$ PRESENT & Đã xác nhận với client nhưng không còn. Phải bằng 0 với cấu hình bền vững \\
+Đang dở lúc crash & SENT $\setminus$ ACK & Đã gửi COMMIT nhưng chưa nhận trả lời. Có thể đã commit hoặc chưa; cả hai đều hợp lệ \\
+Giao dịch lạ & PRESENT $\setminus$ (ACK $\cup$ SENT) & Phải bằng 0; khác 0 nghĩa là công cụ hoặc bước đưa dữ liệu về ban đầu có lỗi \\
+Khớp số dòng & \texttt{COUNT(*)} = |PRESENT| & Bảng lịch sử chỉ chứa giao dịch của lần chạy này \\
+RPO theo thời gian & lần xác nhận cuối cùng $-$ lần xác nhận sớm nhất trong số giao dịch bị mất & Độ dài khoảng thời gian có giao dịch đã xác nhận bị mất; 0 nếu không mất \\
+RTO (máy thật) & $t_{\text{ready}} - t_{\text{start}}$ & Ở mức 2 bao gồm cả thời gian máy ảo khởi động \\
+RTO theo log DBMS & từ dòng khởi động đầu tiên đến dòng ``sẵn sàng nhận kết nối'' trong log & Chỉ tính DBMS; dùng khi so sánh các cấu hình \\
+Thời gian redo & PostgreSQL: thời gian ghi ở dòng \texttt{redo done at}. InnoDB: từ dòng \texttt{Starting crash recovery} đến \texttt{Apply batch completed} & Phần phát lại log trong RTO \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Kiểm tra hỏng dữ liệu.} Với PostgreSQL: chạy \texttt{bt\_\allowbreak{}index\_\allowbreak{}check} (extension \texttt{amcheck}) trên các chỉ mục khóa chính, đọc toàn bộ bảng để mọi checksum trang được kiểm tra, và tìm lỗi checksum trong log. Với MySQL: \texttt{CHECK TABLE} trên cả bốn bảng.
