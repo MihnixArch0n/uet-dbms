@@ -184,21 +184,17 @@
 
 \input{cover/viet-tat}
 
-% Ba danh mục nối tiếp nhau, không sang trang mới
-\begingroup
-\let\clearpage\relax
-\let\cleardoublepage\relax
-\vspace{18pt}
+% Mỗi danh mục bắt đầu ở một trang mới
+\clearpage
 \phantomsection
 \addcontentsline{toc}{chapter}{Danh mục hình vẽ}
-\renewcommand{\listfigurename}{\centerline{\fontsize{14}{16}\selectfont\MakeUppercase{Danh mục hình vẽ}}}
+\renewcommand{\listfigurename}{\vspace{-50pt}\centerline{\fontsize{14}{16}\selectfont\MakeUppercase{Danh mục hình vẽ}}}
 \listoffigures
-\vspace{18pt}
+\clearpage
 \phantomsection
 \addcontentsline{toc}{chapter}{Danh mục bảng biểu}
-\renewcommand{\listtablename}{\centerline{\fontsize{14}{16}\selectfont\MakeUppercase{Danh mục bảng biểu}}}
+\renewcommand{\listtablename}{\vspace{-50pt}\centerline{\fontsize{14}{16}\selectfont\MakeUppercase{Danh mục bảng biểu}}}
 \listoftables
-\endgroup
 \clearpage
 
 % --- Nội dung chính ---
