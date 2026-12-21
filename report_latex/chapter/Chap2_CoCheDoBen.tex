@@ -75,7 +75,7 @@ InnoDB cũng dùng write-ahead logging. Mọi thay đổi được ghi vào \tex
   \item \texttt{= 2}: ghi log vào page cache của hệ điều hành mỗi COMMIT, nhưng chỉ flush xuống đĩa khoảng mỗi giây. An toàn với crash tiến trình, nhưng có thể mất khoảng 1 giây giao dịch cuối khi crash hệ điều hành.
   \item \texttt{= 0}: log được ghi và flush khoảng mỗi giây. Có thể mất dữ liệu ngay cả với crash tiến trình.
 \end{itemize}
-Khi bật binlog, InnoDB còn phải đồng bộ thêm một lần nữa (\texttt{sync\_\allowbreak{}binlog}). Trong thí nghiệm này binlog bị tắt (\texttt{skip-{}log-{}bin}) để chỉ so sánh chi phí redo log với WAL.
+Từ MySQL 8.4, tham số \texttt{innodb\_\allowbreak{}use\_\allowbreak{}fdatasync = ON} là mặc định, nên InnoDB đồng bộ redo log bằng \texttt{fdatasync} giống PostgreSQL; cấu hình của nhóm không thay đổi tham số này. Khi bật binlog, InnoDB còn phải đồng bộ thêm một lần nữa (\texttt{sync\_\allowbreak{}binlog}). Trong thí nghiệm này binlog bị tắt (\texttt{skip-{}log-{}bin}) để chỉ so sánh chi phí redo log với WAL.
 
 \FloatBarrier
 \Needspace{6\baselineskip}
@@ -191,7 +191,7 @@ Bảng~\ref{tab-core} tổng hợp khác biệt cốt lõi giữa hai hệ trên
 \midrule
 \textbf{Nhật ký} & WAL: các tệp 16 MB nối tiếp trong \texttt{pg\_\allowbreak{}wal/\allowbreak{}}, tái sử dụng sau checkpoint & Redo log vòng tròn, dung lượng cố định (\texttt{innodb\_\allowbreak{}redo\_\allowbreak{}log\_\allowbreak{}capacity} = 4 GB) \\
 \textbf{Chờ flush khi COMMIT} (RQ1) & \texttt{synchronous\_\allowbreak{}commit} = on / off; khi off, WAL writer flush mỗi 200 ms & \texttt{innodb\_\allowbreak{}flush\_\allowbreak{}log\_\allowbreak{}at\_\allowbreak{}trx\_\allowbreak{}commit} = 1 / 2 / 0; khi 2 hoặc 0, flush khoảng mỗi giây \\
-\textbf{Lệnh đồng bộ} & \texttt{fdatasync} (mặc định trên Linux) & \texttt{fsync} \\
+\textbf{Lệnh đồng bộ} & \texttt{fdatasync} (mặc định trên Linux) & \texttt{fdatasync} (\texttt{innodb\_\allowbreak{}use\_\allowbreak{}fdatasync = ON}, mặc định từ 8.4) \\
 \textbf{Group commit} & Có; nhiều backend chờ chung một lần flush & Có; luồng \texttt{log\_\allowbreak{}writer} / \texttt{log\_\allowbreak{}flusher} gom nhiều giao dịch \\
 \textbf{Chống rách trang} (RQ2) & Full-Page Writes: ảnh trang 8 KB ghi vào WAL ở lần sửa đầu sau checkpoint & Doublewrite Buffer: trang 16 KB ghi vào vùng doublewrite trước khi ghi vào tệp dữ liệu \\
 \textbf{Checkpoint} & Theo \texttt{checkpoint\_\allowbreak{}timeout} hoặc \texttt{max\_\allowbreak{}wal\_\allowbreak{}size}, rải I/O theo \texttt{checkpoint\_\allowbreak{}completion\_\allowbreak{}target} & Fuzzy checkpoint: đẩy dần trang bẩn theo thứ tự LSN \\
