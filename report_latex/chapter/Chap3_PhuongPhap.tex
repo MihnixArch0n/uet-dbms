@@ -20,7 +20,7 @@ Tất cả số liệu chính thức được đo trên \textbf{một máy duy n
 CPU & AMD Ryzen AI 9 HX 370, 12 nhân / 24 luồng \\
 Bộ nhớ & 30 GiB \\
 Ổ chứa dữ liệu & SSD SATA HS-SSD-C100 240 GB (không có DRAM cache), gắn ngoài qua USB 3 (UASP), hệ file ext4; bộ đệm ghi của ổ: \texttt{write back} \\
-Tốc độ fsync của ổ & \texttt{fdatasync} 424 lần/giây (2,36 ms/lần), \texttt{fsync} 210 lần/giây (đo bằng \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync}) \\
+Tốc độ đồng bộ của ổ & \texttt{fdatasync} 424 lần/giây (2,36 ms/lần), \texttt{fsync} 210 lần/giây (4,75 ms/lần); đo bằng \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync}, mỗi lần ghi 8 KB rồi đồng bộ \\
 Hệ điều hành & Ubuntu 24.04.5 LTS, kernel 7.0.0 \\
 Container & Docker 29.10, Docker Compose 5.8 \\
 Hệ quản trị & PostgreSQL 16.16 (image \texttt{postgres:16}), MySQL 8.4.13 (image \texttt{mysql:8.4}) \\
@@ -30,7 +30,7 @@ Máy ảo (thí nghiệm C, mức hệ điều hành) & KVM/QEMU + libvirt; 4 vC
 \end{tabularx}
 \end{table}
 
-Con số fsync ở Bảng~\ref{tab-hw} là giới hạn trên của thông lượng khi chỉ có một client và mỗi COMMIT phải chờ một lần fsync. Nó được dùng để giải thích kết quả thí nghiệm A (mục~\ref{sec-expA}). Con số 424 lần \texttt{fdatasync} mỗi giây (2,36 ms mỗi lần) đồng thời là bằng chứng gián tiếp rằng ổ có thực hiện lệnh flush: nếu ổ bỏ qua lệnh này và chỉ ghi vào bộ đệm ghi, mỗi lần đồng bộ chỉ tốn thời gian truyền dữ liệu qua USB và tốc độ phải cao hơn nhiều lần. Đây chưa phải kiểm chứng trực tiếp bằng ngắt nguồn vật lý (mục~\ref{sec-gioi-han}).
+Hai con số đồng bộ ở Bảng~\ref{tab-hw} được đo bằng \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync} ngay trên phân vùng dữ liệu của DBMS, mỗi phép đo 5 giây, mỗi lần ghi 8 KB rồi đồng bộ (kết quả đầy đủ ở \texttt{results/\allowbreak{}env/\allowbreak{}pg\_\allowbreak{}test\_\allowbreak{}fsync.txt}). \texttt{fsync} chậm gần gấp đôi \texttt{fdatasync} vì ngoài dữ liệu, \texttt{fsync} còn phải ghi metadata của tệp (thời gian sửa đổi); trên ext4, việc này cần thêm một lần commit journal, tức thêm một lần đẩy dữ liệu xuống ổ, còn \texttt{fdatasync} bỏ qua metadata không cần cho việc đọc lại dữ liệu nên chỉ cần một lần. Vì cả PostgreSQL (\texttt{wal\_\allowbreak{}sync\_\allowbreak{}method} mặc định trên Linux) lẫn MySQL 8.4 (\texttt{innodb\_\allowbreak{}use\_\allowbreak{}fdatasync = ON}) đều đồng bộ log bằng \texttt{fdatasync}, con số 424 lần/giây là \textbf{trần đồng bộ} dùng để giải thích thí nghiệm A (mục~\ref{sec-expA}); con số 210 chỉ để tham khảo. Đây là giới hạn trên xấp xỉ của thông lượng khi chỉ có một client và mỗi COMMIT chờ một lần đồng bộ, đúng với cùng loại lệnh và kích thước ghi tương tự, không phải giới hạn tuyệt đối của ổ. Con số 424 lần \texttt{fdatasync} mỗi giây (2,36 ms mỗi lần) đồng thời là bằng chứng gián tiếp rằng ổ có thực hiện lệnh flush: nếu ổ bỏ qua lệnh này và chỉ ghi vào bộ đệm ghi, mỗi lần đồng bộ chỉ tốn thời gian truyền dữ liệu qua USB và tốc độ phải cao hơn nhiều lần. Đây chưa phải kiểm chứng trực tiếp bằng ngắt nguồn vật lý (mục~\ref{sec-gioi-han}).
 
 \textbf{Máy ảo cho crash hệ điều hành.} Mức sự cố thứ hai của thí nghiệm C cần tắt ngang cả hệ điều hành đang chạy DBMS, nên hai hệ được đặt trong một máy ảo trên chính máy đo. Nhóm dự kiến dùng VirtualBox, nhưng mô-đun nhân của VirtualBox không biên dịch được với kernel 7.0 khi Secure Boot đang bật, nên chuyển sang KVM/QEMU quản lý bằng libvirt. KVM có sẵn trong nhân Linux và có một ưu điểm cho thí nghiệm: lệnh flush của máy ảo được chuyển xuống đĩa của máy thật, nên dữ liệu đã fsync trong máy ảo thực sự nằm trên đĩa. Cần lưu ý \texttt{virsh destroy} chỉ dừng đột ngột tiến trình QEMU của máy ảo, không làm sập máy thật: page cache của hệ điều hành khách mất hoàn toàn, nhưng page cache của máy chủ vật lý vẫn còn. Vì vậy mức sự cố này mô phỏng việc hệ điều hành sập, không phải mất điện (mục~\ref{sec-gioi-han}).
 
@@ -133,7 +133,7 @@ Thời gian đo 300 giây được chọn để mỗi lần chạy chứa ít nh
 \begin{itemize}
   \item \textbf{TPS kèm hệ số biến thiên (CV):} thông lượng đo sức chịu tải tổng thể; CV giữa 3 lần lặp cho biết khác biệt giữa hai cấu hình là thực chất hay chỉ là nhiễu. Ô nào có CV trên 10\% được chỉ ra riêng khi phân tích.
   \item \textbf{Độ trễ p50, p95, p99:} p50 phản ánh thời gian chờ điển hình của một COMMIT (gần với thời gian một hoặc hai lần \texttt{fsync}), còn p95 và p99 cho thấy phần ``đuôi'' do tranh chấp khóa hoặc do checkpoint.
-  \item \textbf{Số \texttt{fsync} mỗi giao dịch:} đo trực tiếp hiệu quả của \textit{group commit}, tách được chi phí chờ đĩa khỏi các nguyên nhân khác làm thay đổi TPS.
+  \item \textbf{Số \texttt{fsync} mỗi giao dịch:} đo trực tiếp hiệu quả của \textit{group commit}, tách được chi phí chờ đĩa khỏi các nguyên nhân khác làm thay đổi TPS. Trong báo cáo, ``số fsync'' là số lần đồng bộ log theo bộ đếm của DBMS (PostgreSQL: \texttt{wal\_\allowbreak{}sync}; InnoDB: \texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}fsyncs}), dù lệnh hệ thống thực tế ở cả hai hệ là \texttt{fdatasync}; vì vậy số này được so với trần \texttt{fdatasync} 424 lần/giây.
   \item \textbf{Byte nhật ký, byte bảo vệ trang và byte ghi đĩa mỗi giao dịch:} là các đại lượng đếm, ổn định hơn nhiều so với TPS, nên là căn cứ chính cho RQ2. Lượng ghi đĩa đo độc lập bằng \texttt{iostat} để đối chiếu với bộ đếm nội bộ của DBMS.
   \item \textbf{Số giao dịch mất, RPO, RTO và bất biến:} số giao dịch mất và RPO trả lời trực tiếp câu hỏi về durability; bất biến và kiểm tra hỏng trang trả lời câu hỏi về tính đúng; RTO theo log DBMS đo thời gian phục hồi mà không tính thời gian máy ảo khởi động.
 \end{itemize}
@@ -194,7 +194,7 @@ Công cụ được kiểm chứng khi không có sự cố: sau 30 giây chạy
 
 \begin{table}[!htb]
 \centering
-\caption{Định nghĩa các chỉ số của thí nghiệm C (\texttt{scripts/\allowbreak{}reconcile.py}, \texttt{scripts/\allowbreak{}parse\_\allowbreak{}recovery\_\allowbreak{}log.py}).}
+\caption{Định nghĩa các chỉ số của thí nghiệm C (\texttt{scripts/\allowbreak{}reconcile.py}, \texttt{scripts/\allowbreak{}parse\_\allowbreak{}recovery\_\allowbreak{}log.py}).}\label{tab-c-metrics}
 \renewcommand{\arraystretch}{1.22}\small
 \begin{tabularx}{\linewidth}{L{2.65cm} L{4.35cm} >{\hsize=1.000\hsize\raggedright\arraybackslash}X}
 \toprule

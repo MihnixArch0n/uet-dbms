@@ -1,8 +1,11 @@
 \documentclass[a4paper,12pt,oneside]{book}
 \usepackage{iftex}
 \ifPDFTeX
-  \usepackage{times}
+  % pdfLaTeX (mặc định của Overleaf): mã hoá T5 cho tiếng Việt (gói vntex),
+  % font TeX Gyre Termes giống bản XeLaTeX, font code TeX Gyre Cursor.
   \usepackage[utf8]{vietnam}
+  \usepackage{tgtermes}
+  \usepackage[scale=0.86]{tgcursor}
 \else
   \usepackage{fontspec}
   \setmainfont[Ligatures=TeX]{TeX Gyre Termes}
