@@ -48,7 +48,7 @@ Số fsync mỗi giao dịch cho thấy hai nhóm cấu hình khác hẳn nhau. 
 
 \begin{table}[!htb]
 \centering
-\caption[{Hiệu quả group commit ở cấu hình bền vững.}]{Hiệu quả group commit ở cấu hình bền vững. ``fsync mỗi giây'' bằng TPS nhân số fsync mỗi giao dịch. Trần đồng bộ lấy từ \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync} (Chương~\ref{sec-pp}): 424 thao tác/giây với \texttt{fdatasync}, lệnh mà cả PostgreSQL và MySQL 8.4 (\texttt{innodb\_\allowbreak{}use\_\allowbreak{}fdatasync = ON}) dùng để đồng bộ log. Cột “fsync” của MySQL là bộ đếm \texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}fsyncs}.}\label{tab-group-commit}
+\caption[{Hiệu quả group commit ở cấu hình bền vững.}]{Hiệu quả group commit ở cấu hình bền vững. ``fsync mỗi giây'' bằng TPS nhân số fsync mỗi giao dịch. Trần đồng bộ lấy từ \texttt{pg\_\allowbreak{}test\_\allowbreak{}fsync} (Chương~\ref{sec-pp}): 424 thao tác/giây với \texttt{fdatasync}, lệnh mà cả PostgreSQL và MySQL 8.4 (\texttt{innodb\_\allowbreak{}use\_\allowbreak{}fdatasync = ON}) dùng để đồng bộ log. Cột ``fsync'' của MySQL là bộ đếm \texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}fsyncs}.}\label{tab-group-commit}
 \renewcommand{\arraystretch}{1.22}\footnotesize\setlength{\tabcolsep}{5pt}
 \begin{tabularx}{\linewidth}{c c c c >{\hsize=1.000\hsize\centering\arraybackslash}X >{\hsize=1.000\hsize\centering\arraybackslash}X}
 \toprule
@@ -146,7 +146,7 @@ Khoảng cách lớn nhất ở tải thấp đến trung bình rồi thu hẹp 
 
 Hệ số biến thiên trên 10\% xuất hiện ở năm ô: MySQL \texttt{=1} ở 32 client (CV 23,5\%; ba lần 1.710, 1.373, 2.195 TPS), MySQL \texttt{=2} ở 8 client (16,7\%; 4.257, 3.497, 3.067), PostgreSQL \texttt{off} ở 1 client (13,5\%; 4.937, 4.697, 6.015), MySQL \texttt{=1} ở 1 client (13,0\%; 246, 195, 201) và PostgreSQL \texttt{on} ở 1 client (12,3\%; 417, 416, 334). Phần lớn độ biến thiên ở 1 client đến từ một lần chạy lệch: PostgreSQL \texttt{on} có hai lần 417 và một lần 334 (lần này p99 là 20,7 ms trong khi hai lần kia chỉ 2,9 ms), MySQL \texttt{=1} có một lần 246 và hai lần quanh 198. Nên các nhận xét ở ý 1 phần phân tích dựa vào các lần chạy ổn định. MySQL \texttt{=2} ở 8 client giảm dần theo thứ tự chạy (4.257, 3.497, 3.067), nguyên nhân chưa xác định. MySQL \texttt{=1} ở 32 client biến thiên mạnh nhất (CV 23,5\%), phù hợp với việc ô này bị tranh chấp, nên con số 1.760 TPS chỉ mang tính tham khảo.
 
-Ngoài ra, byte log mỗi giao dịch cao của \texttt{=2} (ý 5) chưa được giải thích đầy đủ, còn số fsync mỗi giao dịch lớn hơn 1 của MySQL \texttt{=1} mới được giải thích bằng cơ chế ghi log mà chưa đo riêng từng nguồn đồng bộ (ý 1). Vì dữ liệu không được đưa về ban đầu giữa các lần chạy trong một loạt, ảnh hưởng của bảng lịch sử tích lũy lên TPS cũng chưa được đánh giá, dù bất biến vẫn đúng ở cả 45 lần chạy. Các giới hạn chung của thực nghiệm (phần cứng, số lần lặp, workload) được trình bày tập trung ở mục~\ref{sec-gioi-han}.
+Ngoài ra, byte log mỗi giao dịch cao của \texttt{=2} (ý 5) chưa được giải thích đầy đủ, còn số fsync mỗi giao dịch lớn hơn 1 của MySQL \texttt{=1} mới được giải thích bằng cơ chế ghi log mà chưa đo riêng từng nguồn đồng bộ (ý 1). Việc InnoDB dùng \texttt{fdatasync} dựa trên giá trị mặc định của MySQL 8.4 và tệp cấu hình của nhóm (không đặt \texttt{innodb\_\allowbreak{}use\_\allowbreak{}fdatasync}); nhóm không lưu kết quả \texttt{SHOW VARIABLES} hay theo dõi lời gọi hệ thống (\texttt{strace}) khi chạy, nên đây chưa phải kiểm chứng trực tiếp. Vì dữ liệu không được đưa về ban đầu giữa các lần chạy trong một loạt, ảnh hưởng của bảng lịch sử tích lũy lên TPS cũng chưa được đánh giá, dù bất biến vẫn đúng ở cả 45 lần chạy. Các giới hạn chung của thực nghiệm (phần cứng, số lần lặp, workload) được trình bày tập trung ở mục~\ref{sec-gioi-han}.
 
 \FloatBarrier
 \Needspace{6\baselineskip}
@@ -286,6 +286,35 @@ HĐH & MySQL \texttt{=0} & 5 / 5 & 8.071 & 3.517 & 630 ms & 7,4 s & 2,45 s \\
   \item kiểm tra chỉ mục và checksum của PostgreSQL (\texttt{amcheck}) và \texttt{CHECK TABLE} của MySQL đều không phát hiện trang hỏng.
 \end{itemize}
 Nghĩa là cả hai hệ chỉ làm \textbf{mất trọn vẹn} một số giao dịch cuối, chưa lần nào để lại một giao dịch được áp dụng một phần, kể cả ở các cấu hình không bền vững. Kết quả này đúng như lý thuyết ở mục~\ref{sec-co-che}: phục hồi chỉ phát lại những giao dịch có bản ghi commit trong log bền vững, và phát lại đến một điểm nhất quán.
+
+Bảng~\ref{tab-c-doisoat} tổng hợp kết quả đối soát theo bốn tập đã định nghĩa ở Bảng~\ref{tab-c-metrics}: giao dịch đã xác nhận, giao dịch mất, giao dịch đang dở lúc sự cố (đã gửi COMMIT nhưng chưa nhận trả lời) và giao dịch lạ. Qua 42 lần crash, công cụ nhận 12.025.209 xác nhận COMMIT; có 120 giao dịch đang dở, trong đó 54 giao dịch thực ra đã được commit (có trong bảng lịch sử sau phục hồi) và 66 giao dịch chưa commit. Cả hai trường hợp đều hợp lệ và không được tính là mất, vì client chưa nhận được xác nhận. Mỗi lần crash có tối đa 8 giao dịch đang dở, do công cụ bơm tải chạy 8 luồng và mỗi luồng chỉ chờ một COMMIT tại một thời điểm.
+
+Giao dịch đang dở nhưng đã commit chỉ xuất hiện ở hai cấu hình bền vững. Ở các cấu hình này, khoảng thời gian từ lúc bản ghi commit được ghi xuống đĩa đến lúc client nhận trả lời kéo dài vài mili giây (chờ đồng bộ log), nên sự cố dễ rơi vào khoảng đó. Ở các cấu hình nới lỏng, COMMIT trả lời gần như ngay lập tức, nên số giao dịch đang dở ít và chưa lần nào có giao dịch đang dở đã được commit. Giao dịch lạ bằng 0 và số dòng bảng lịch sử khớp với số \texttt{txn\_\allowbreak{}id} ở cả 42 lần, cho thấy công cụ đối soát không đếm thừa hay đếm sót.
+
+\begin{table}[!htb]
+\centering
+\caption[{Thống kê đối soát giao dịch qua 42 lần crash.}]{Thống kê đối soát giao dịch qua 42 lần crash (\texttt{results/\allowbreak{}C\_\allowbreak{}summary.csv}), cộng dồn theo cấu hình. ``Đang dở'': đã gửi COMMIT nhưng chưa nhận trả lời lúc sự cố; chia thành đã commit (còn trong bảng sau phục hồi) và chưa commit. ``Lạ'': có trong bảng nhưng client chưa từng gửi.}\label{tab-c-doisoat}
+\renewcommand{\arraystretch}{1.18}\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X l r r r r r r r}
+\toprule
+\textbf{Mức sự cố} & \textbf{Cấu hình} & \textbf{Số lần} & \textbf{Đã xác nhận} & \textbf{Mất} & \textbf{Đang dở} & \textbf{Đã commit} & \textbf{Chưa commit} & \textbf{Lạ} \\
+\midrule
+Kill tiến trình & PG \texttt{on} & 3 & 273.577 & 0 & 23 & 14 & 9 & 0 \\
+ & PG \texttt{off} & 5 & 1.556.594 & 80 & 10 & 0 & 10 & 0 \\
+ & MySQL \texttt{=1} & 3 & 238.978 & 0 & 11 & 11 & 0 & 0 \\
+ & MySQL \texttt{=2} & 5 & 1.655.055 & 0 & 4 & 0 & 4 & 0 \\
+ & MySQL \texttt{=0} & 5 & 1.670.578 & 118 & 10 & 0 & 10 & 0 \\
+\midrule
+Ngắt nguồn máy ảo & PG \texttt{on} & 3 & 316.980 & 0 & 22 & 14 & 8 & 0 \\
+ & PG \texttt{off} & 5 & 2.181.646 & 2.687 & 8 & 0 & 8 & 0 \\
+ & MySQL \texttt{=1} & 3 & 138.918 & 0 & 24 & 15 & 9 & 0 \\
+ & MySQL \texttt{=2} & 5 & 1.659.046 & 4.926 & 3 & 0 & 3 & 0 \\
+ & MySQL \texttt{=0} & 5 & 2.333.837 & 8.071 & 5 & 0 & 5 & 0 \\
+\midrule
+\textbf{Tổng} & & \textbf{42} & \textbf{12.025.209} & \textbf{15.882} & \textbf{120} & \textbf{54} & \textbf{66} & \textbf{0} \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \FloatBarrier
 \Needspace{6\baselineskip}

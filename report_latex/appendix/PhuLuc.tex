@@ -61,7 +61,7 @@ Mỗi thí nghiệm chỉ thay đổi các tham số sau, mọi tham số khác 
 \textbf{Chỉ số} & \textbf{Nguồn} & \textbf{Trường dữ liệu / cách tính} \\
 \midrule
 TPS, độ trễ p50/p95/p99 & Đầu ra \texttt{sysbench} (A, B) & Trung bình 3 lần lặp; CV = độ lệch chuẩn / trung bình. \\
-Số \texttt{fsync} mỗi giao dịch & \texttt{pg\_\allowbreak{}stat\_\allowbreak{}wal}; \texttt{SHOW GLOBAL STATUS} & PostgreSQL: $\Delta$\texttt{wal\_\allowbreak{}sync} / $\Delta$\texttt{xact\_\allowbreak{}commit}; InnoDB: $\Delta$\texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}fsyncs} / $\Delta$\texttt{Com\_\allowbreak{}commit}. \\
+Số \texttt{fsync} mỗi giao dịch & \texttt{pg\_\allowbreak{}stat\_\allowbreak{}wal}; \texttt{SHOW GLOBAL STATUS} & PostgreSQL: $\Delta$\texttt{wal\_\allowbreak{}sync} / $\Delta$\texttt{xact\_\allowbreak{}commit}; InnoDB: $\Delta$\texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}fsyncs} / $\Delta$\texttt{Com\_\allowbreak{}commit}. Lệnh thực tế ở cả hai hệ là \texttt{fdatasync}. \\
 Byte nhật ký mỗi giao dịch & \texttt{pg\_\allowbreak{}stat\_\allowbreak{}wal}; \texttt{SHOW GLOBAL STATUS} & PostgreSQL: $\Delta$\texttt{wal\_\allowbreak{}bytes}; InnoDB: $\Delta$\texttt{Innodb\_\allowbreak{}os\_\allowbreak{}log\_\allowbreak{}written}; chia cho số giao dịch. \\
 Byte bảo vệ trang mỗi giao dịch & \texttt{pg\_\allowbreak{}waldump -{}-{}stats=record}; \texttt{SHOW GLOBAL STATUS} & PostgreSQL: tổng byte FPI giữa hai mốc LSN; InnoDB: $\Delta$\texttt{Innodb\_\allowbreak{}dblwr\_\allowbreak{}pages\_\allowbreak{}written} $\times$ 16 KB. \\
 Byte ghi đĩa mỗi giao dịch & \texttt{iostat -{}dxm 10} & Tổng MB ghi của thiết bị trong pha đo chia cho số giao dịch. \\
